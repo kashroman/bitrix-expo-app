@@ -1102,7 +1102,38 @@ export async function probeDealById(id: string | number): Promise<DealProbeLooku
   }
 }
 
-export function computeLeadStats(leads: CrmItem[], leadStatusMap?: Map<string, string>): LeadStats {
+function normalizedSemantic(value?: string): "process" | "success" | "failure" | undefined {
+  const semantic = (value ?? "").toLowerCase();
+  if (["f", "failure", "fail", "apology"].includes(semantic)) return "failure";
+  if (["s", "success"].includes(semantic)) return "success";
+  if (["p", "process"].includes(semantic)) return "process";
+  return undefined;
+}
+
+function resolveLeadGroup(id: string, title?: string, semantic?: string): LeadGroupKey {
+  const known = groupForLead(id);
+  if (known) return known;
+  const kind = normalizedSemantic(semantic);
+  if (kind === "failure") return "declined";
+  if (kind === "success") return "success";
+  if (kind === "process") return fallbackLeadGroup(title) === "new" ? "new" : "inWork";
+  return fallbackLeadGroup(title);
+}
+
+function resolveDealGroup(id: string, title?: string, semantic?: string): DealGroupKey {
+  const known = groupForDeal(id);
+  if (known) return known;
+  const kind = normalizedSemantic(semantic);
+  if (kind === "failure") {
+    const group = fallbackDealGroup(title);
+    return group === "lostCompetition" ? group : "refusal";
+  }
+  if (kind === "success") return "won";
+  if (kind === "process") return fallbackDealGroup(title) === "early" ? "early" : "inWork";
+  return fallbackDealGroup(title);
+}
+
+export function computeLeadStats(leads: CrmItem[], leadStatusMap?: Map<string, string>, leadSemanticMap?: Map<string, string>): LeadStats {
   const byGroup: Record<LeadGroupKey, CrmItem[]> = {
     new: [],
     inWork: [],
@@ -1111,11 +1142,8 @@ export function computeLeadStats(leads: CrmItem[], leadStatusMap?: Map<string, s
   };
   for (const lead of leads) {
     const statusId = pick(lead, "STATUS_ID", "statusId");
-    let group = groupForLead(statusId);
-    if (!group) {
-      const title = leadStatusMap?.get(String(statusId ?? ""));
-      group = fallbackLeadGroup(title);
-    }
+    const id = String(statusId ?? "");
+    const group = resolveLeadGroup(id, leadStatusMap?.get(id), leadSemanticMap?.get(id));
     byGroup[group].push(lead);
   }
   return {
@@ -1128,7 +1156,7 @@ export function computeLeadStats(leads: CrmItem[], leadStatusMap?: Map<string, s
   };
 }
 
-export function computeDealStats(deals: CrmItem[], dealStatusMap?: Map<string, string>): DealStats {
+export function computeDealStats(deals: CrmItem[], dealStatusMap?: Map<string, string>, dealSemanticMap?: Map<string, string>): DealStats {
   const byGroup: Record<DealGroupKey, CrmItem[]> = {
     early: [],
     inWork: [],
@@ -1138,11 +1166,9 @@ export function computeDealStats(deals: CrmItem[], dealStatusMap?: Map<string, s
   };
   for (const deal of deals) {
     const stageId = pick(deal, "STAGE_ID", "stageId");
-    let group = groupForDeal(stageId);
-    if (!group) {
-      const title = dealStatusMap?.get(String(stageId ?? ""));
-      group = fallbackDealGroup(title);
-    }
+    const id = String(stageId ?? "");
+    const tail = id.split(":").pop() ?? id;
+    const group = resolveDealGroup(id, dealStatusMap?.get(id) ?? dealStatusMap?.get(tail), dealSemanticMap?.get(id) ?? dealSemanticMap?.get(tail));
     byGroup[group].push(deal);
   }
   return {
@@ -1166,6 +1192,7 @@ export async function fetchLeadStatuses(): Promise<StatusRef[]> {
       id: String(row.STATUS_ID ?? ""),
       title: String(row.NAME ?? row.STATUS_ID ?? ""),
       entityId: String(row.ENTITY_ID ?? ""),
+      semantic: String(row.SEMANTICS ?? (row.EXTRA as Record<string, unknown> | undefined)?.SEMANTICS ?? "") || undefined,
     }));
   } catch {
     return [];
@@ -1280,7 +1307,7 @@ export async function fetchDealStagesDetailed(): Promise<DealStagesResult> {
                 ? Number(sortRaw)
                 : undefined,
             semantic: String(
-              row.SEMANTICS ?? row.SEMANTIC_ID ?? row.STATUS_SEMANTIC_ID ?? "",
+              row.SEMANTICS ?? row.SEMANTIC_ID ?? row.STATUS_SEMANTIC_ID ?? (row.EXTRA as Record<string, unknown> | undefined)?.SEMANTICS ?? "",
             ) || undefined,
             source: "status.list",
           })
@@ -2172,6 +2199,12 @@ export function statusTitleMap(list: StatusRef[]): Map<string, string> {
   return map;
 }
 
+export function statusSemanticMap(list: StatusRef[]): Map<string, string> {
+  const map = new Map<string, string>();
+  list.forEach((row) => { if (row.semantic) map.set(row.id, row.semantic); });
+  return map;
+}
+
 export function statusColorMap(list: StatusRef[]): Map<string, string> {
   const map = new Map<string, string>();
   list.forEach((status) => {
@@ -2327,8 +2360,8 @@ export async function buildExpoAggregate(
     expo,
     leads,
     deals,
-    leadStats: computeLeadStats(leads, statusTitleMap(leadStatuses)),
-    dealStats: computeDealStats(deals, statusTitleMap(dealStages)),
+    leadStats: computeLeadStats(leads, statusTitleMap(leadStatuses), statusSemanticMap(leadStatuses)),
+    dealStats: computeDealStats(deals, statusTitleMap(dealStages), statusSemanticMap(dealStages)),
     diagnostics: {
       lead: leadChoice,
       deal: dealChoice,
@@ -2384,18 +2417,18 @@ function rawLeadStatusId(item: Record<string, unknown>): string {
   return String((item.STATUS_ID ?? item.statusId ?? "") as string).trim();
 }
 
-function classifyLead(statusId: string): ExpoCountsLeadGroup | undefined {
-  const g = groupForLead(statusId);
-  if (!g) return undefined;
+function classifyLead(statusId: string, status?: StatusRef): ExpoCountsLeadGroup | undefined {
+  if (!groupForLead(statusId) && !status) return undefined;
+  const g = resolveLeadGroup(statusId, status?.title, status?.semantic);
   if (g === "new" || g === "inWork") return "inWork";
   if (g === "declined") return "declined";
   if (g === "success") return "success";
   return undefined;
 }
 
-function classifyDeal(stageId: string): ExpoCountsDealGroup | undefined {
-  const g = groupForDeal(stageId);
-  if (!g) return undefined;
+function classifyDeal(stageId: string, status?: StatusRef): ExpoCountsDealGroup | undefined {
+  if (!groupForDeal(stageId) && !status) return undefined;
+  const g = resolveDealGroup(stageId, status?.title, status?.semantic);
   if (g === "early" || g === "inWork") return "inWork";
   if (g === "refusal" || g === "lostCompetition") return "unsuccessful";
   if (g === "won") return "successful";
@@ -2477,7 +2510,14 @@ export async function fetchExpoCounts(
       )
     : Promise.reject(new Error("Deal UF не настроен"));
 
-  const [leadRes, dealRes] = await Promise.allSettled([leadPromise, dealPromise]);
+  const [leadRes, dealRes, leadStatusRes, dealStatusRes] = await Promise.allSettled([
+    leadPromise,
+    dealPromise,
+    fetchLeadStatuses(),
+    fetchDealStages(),
+  ]);
+  const leadStatusById = new Map((leadStatusRes.status === "fulfilled" ? leadStatusRes.value : []).map((status) => [status.id, status]));
+  const dealStatusById = new Map((dealStatusRes.status === "fulfilled" ? dealStatusRes.value : []).map((status) => [status.id, status]));
 
   if (leadRes.status === "fulfilled") {
     const rows = leadRes.value.rows;
@@ -2485,10 +2525,15 @@ export async function fetchExpoCounts(
     counts.leads.truncated = leadRes.value.truncated;
     counts.leads.deadlineReached = leadRes.value.deadlineReached;
     rows.forEach((row) => {
-      const cls = classifyLead(rawLeadStatusId(row));
+      const statusId = rawLeadStatusId(row);
+      const cls = classifyLead(statusId, leadStatusById.get(statusId));
       if (cls === "inWork") counts.leads.inWork += 1;
       else if (cls === "declined") counts.leads.declined += 1;
       else if (cls === "success") counts.leads.success += 1;
+      else {
+        counts.partial = true;
+        counts.errors.lead = "Не удалось определить стадии некоторых лидов";
+      }
     });
     if (leadRes.value.truncated || leadRes.value.deadlineReached) {
       counts.partial = true;
@@ -2508,10 +2553,14 @@ export async function fetchExpoCounts(
     counts.deals.deadlineReached = dealRes.value.deadlineReached;
     rows.forEach((row) => {
       const stageId = rawStageId(row);
-      const cls = classifyDeal(stageId);
+      const cls = classifyDeal(stageId, dealStatusById.get(stageId) ?? dealStatusById.get(normalizedStageTail(stageId)));
       if (cls === "inWork") counts.deals.inWork += 1;
       else if (cls === "unsuccessful") counts.deals.unsuccessful += 1;
       else if (cls === "successful") counts.deals.successful += 1;
+      else {
+        counts.partial = true;
+        counts.errors.deal = "Не удалось определить стадии некоторых сделок";
+      }
       const tail = normalizedStageTail(stageId);
       if (tail === dealStageIds.signingContract) counts.deals.stage8 += 1;
       else if (tail === dealStageIds.building) counts.deals.stage9 += 1;
@@ -2546,9 +2595,9 @@ export async function fetchExpoCounts(
 //   select: minimal — only id + status/stage + the link field
 //
 // Concurrency is intentionally low (default 2) so the BX24 SDK channel is
-// not overwhelmed by many parallel paginations. Chunk size defaults to 30
-// IDs; smaller chunks limit per-page payload and let the per-page paginator
-// finish inside the 12s deadline.
+// not overwhelmed by many parallel paginations. Small chunks keep a busy
+// exhibition from exhausting the page limit for every other exhibition.
+// If a chunk is incomplete, it is retried in smaller groups.
 //
 // Returns a Map<expoId, ExpoCounts> with one entry per requested ID. Expos
 // for which both lead+deal calls failed get a counts entry whose `errors`
@@ -2577,11 +2626,11 @@ export type BulkCountsResult = {
   diagnostics: BulkCountsDiagnostics;
 };
 
-const BULK_COUNTS_CHUNK_SIZE_DEFAULT = 30;
+const BULK_COUNTS_CHUNK_SIZE_DEFAULT = 5;
 const BULK_COUNTS_CONCURRENCY_DEFAULT = 2;
 const BULK_COUNTS_PER_PAGE_TIMEOUT_MS = 12_000;
-const BULK_COUNTS_DEADLINE_MS = 18_000;
-const BULK_COUNTS_MAX_PAGES_PER_CHUNK = 12;
+const BULK_COUNTS_DEADLINE_MS = 25_000;
+const BULK_COUNTS_MAX_PAGES_PER_CHUNK = 20;
 
 function emptyExpoCounts(expoId: number): ExpoCounts {
   return {
@@ -2637,7 +2686,7 @@ function expoIdsFromLinkValue(raw: unknown): number[] {
   for (const v of values) {
     if (v === undefined || v === null || v === "") continue;
     const text = typeof v === "string" ? v : String(v);
-    const numeric = text.match(/\d+/);
+    const numeric = text.match(/\d+$/);
     if (!numeric) continue;
     const num = Number(numeric[0]);
     if (Number.isFinite(num) && num > 0) out.push(num);
@@ -2776,71 +2825,53 @@ export async function fetchExpoCountsBulk(
     ? Array.from(new Set(["ID", "STAGE_ID", dealField]))
     : null;
 
-  const recordLeadRow = (
-    row: Record<string, unknown>,
-    chunkIds: number[],
-  ) => {
+  const [leadStatuses, dealStatuses] = await Promise.all([
+    leadField ? fetchLeadStatuses() : Promise.resolve([]),
+    dealField ? fetchDealStages() : Promise.resolve([]),
+  ]);
+  const leadStatusById = new Map(leadStatuses.map((status) => [status.id, status]));
+  const dealStatusById = new Map(dealStatuses.map((status) => [status.id, status]));
+
+  const rowTargets = (row: Record<string, unknown>, field: string, chunkIds: number[]) => {
+    const linked = expoIdsFromLinkValue(readLinkFieldValue(row, field));
+    const matched = Array.from(new Set(linked)).filter((id) => chunkIds.includes(id) && byExpoId.has(id));
+    // When the link field is absent from the returned row, a single-ID
+    // filter is still enough to attribute the row without guessing.
+    return matched.length ? matched : !linked.length && chunkIds.length === 1 ? [chunkIds[0]] : [];
+  };
+
+  const recordLeadRow = (row: Record<string, unknown>, chunkIds: number[]) => {
     if (!leadField) return;
-    const linked = expoIdsFromLinkValue(readLinkFieldValue(row, leadField));
-    const targets = linked.length > 0 ? linked : [];
-    const matched = targets.filter((tid) => byExpoId.has(tid));
-    if (matched.length === 0) {
-      // Fall back to chunk membership when no link-id can be parsed:
-      // the row was returned by the IN filter so it must belong to one of
-      // the chunk IDs. Distribute count to the first chunk id present in
-      // the byExpoId map. This is a rare edge case (manual override
-      // numeric IDs); we keep it for defensive rendering.
-      const fallback = chunkIds.find((id) => byExpoId.has(id));
-      if (fallback === undefined) return;
-      const counts = byExpoId.get(fallback)!;
+    for (const id of rowTargets(row, leadField, chunkIds)) {
+      const counts = byExpoId.get(id)!;
       counts.leads.total += 1;
-      const cls = classifyLead(rawLeadStatusId(row));
+      const statusId = rawLeadStatusId(row);
+      const cls = classifyLead(statusId, leadStatusById.get(statusId));
       if (cls === "inWork") counts.leads.inWork += 1;
       else if (cls === "declined") counts.leads.declined += 1;
       else if (cls === "success") counts.leads.success += 1;
-      return;
-    }
-    for (const tid of matched) {
-      const counts = byExpoId.get(tid)!;
-      counts.leads.total += 1;
-      const cls = classifyLead(rawLeadStatusId(row));
-      if (cls === "inWork") counts.leads.inWork += 1;
-      else if (cls === "declined") counts.leads.declined += 1;
-      else if (cls === "success") counts.leads.success += 1;
+      else {
+        counts.partial = true;
+        counts.errors.lead = "Не удалось определить стадии некоторых лидов";
+      }
     }
   };
 
-  const recordDealRow = (
-    row: Record<string, unknown>,
-    chunkIds: number[],
-  ) => {
+  const recordDealRow = (row: Record<string, unknown>, chunkIds: number[]) => {
     if (!dealField) return;
-    const linked = expoIdsFromLinkValue(readLinkFieldValue(row, dealField));
-    const targets = linked.length > 0 ? linked : [];
-    const matched = targets.filter((tid) => byExpoId.has(tid));
-    const stageId = rawStageId(row);
-    const tail = normalizedStageTail(stageId);
-    if (matched.length === 0) {
-      const fallback = chunkIds.find((id) => byExpoId.has(id));
-      if (fallback === undefined) return;
-      const counts = byExpoId.get(fallback)!;
+    for (const id of rowTargets(row, dealField, chunkIds)) {
+      const counts = byExpoId.get(id)!;
       counts.deals.total += 1;
-      const cls = classifyDeal(stageId);
+      const stageId = rawStageId(row);
+      const tail = normalizedStageTail(stageId);
+      const cls = classifyDeal(stageId, dealStatusById.get(stageId) ?? dealStatusById.get(tail));
       if (cls === "inWork") counts.deals.inWork += 1;
       else if (cls === "unsuccessful") counts.deals.unsuccessful += 1;
       else if (cls === "successful") counts.deals.successful += 1;
-      if (tail === dealStageIds.signingContract) counts.deals.stage8 += 1;
-      else if (tail === dealStageIds.building) counts.deals.stage9 += 1;
-      else if (tail === dealStageIds.projectCompleted) counts.deals.stageWon += 1;
-      return;
-    }
-    for (const tid of matched) {
-      const counts = byExpoId.get(tid)!;
-      counts.deals.total += 1;
-      const cls = classifyDeal(stageId);
-      if (cls === "inWork") counts.deals.inWork += 1;
-      else if (cls === "unsuccessful") counts.deals.unsuccessful += 1;
-      else if (cls === "successful") counts.deals.successful += 1;
+      else {
+        counts.partial = true;
+        counts.errors.deal = "Не удалось определить стадии некоторых сделок";
+      }
       if (tail === dealStageIds.signingContract) counts.deals.stage8 += 1;
       else if (tail === dealStageIds.building) counts.deals.stage9 += 1;
       else if (tail === dealStageIds.projectCompleted) counts.deals.stageWon += 1;
@@ -2873,67 +2904,64 @@ export async function fetchExpoCountsBulk(
 
   const leadJob = async () => {
     if (!leadField || !leadSelect) return;
-    await runChunkedRequests(chunks, concurrency, async (chunkIds) => {
+    const process = async (chunkIds: number[]): Promise<void> => {
       diagnostics.leadRequests += 1;
-      const res = await fetchChunkRows(
-        "crm.lead.list",
-        leadField,
-        chunkIds,
-        leadSelect,
-      );
-      if (!res.ok) {
-        markLeadFailureForChunk(
-          chunkIds,
-          res.error ?? "crm.lead.list failed",
-        );
+      const res = await fetchChunkRows("crm.lead.list", leadField, chunkIds, leadSelect);
+      const unassignable = res.rows.some((row) => rowTargets(row, leadField, chunkIds).length === 0);
+      if (chunkIds.length > 1 && (!res.ok || res.truncated || res.deadlineReached || unassignable)) {
+        const middle = Math.ceil(chunkIds.length / 2);
+        await process(chunkIds.slice(0, middle));
+        await process(chunkIds.slice(middle));
+        return;
+      }
+      if (!res.ok || unassignable) {
+        markLeadFailureForChunk(chunkIds, res.error ?? "Не удалось определить выставку для некоторых лидов");
         return;
       }
       diagnostics.leadRowsLoaded += res.rows.length;
       for (const row of res.rows) recordLeadRow(row, chunkIds);
       if (res.truncated || res.deadlineReached) {
         for (const id of chunkIds) {
-          const c = byExpoId.get(id);
-          if (!c) continue;
-          c.leads.truncated = c.leads.truncated || res.truncated;
-          c.leads.deadlineReached =
-            c.leads.deadlineReached || res.deadlineReached;
-          c.partial = true;
+          const counts = byExpoId.get(id);
+          if (!counts) continue;
+          counts.leads.truncated = res.truncated;
+          counts.leads.deadlineReached = res.deadlineReached;
+          counts.partial = true;
         }
       }
-    });
+    };
+    await runChunkedRequests(chunks, concurrency, process);
   };
 
   const dealJob = async () => {
     if (!dealField || !dealSelect) return;
-    await runChunkedRequests(chunks, concurrency, async (chunkIds) => {
+    const process = async (chunkIds: number[]): Promise<void> => {
       diagnostics.dealRequests += 1;
-      const res = await fetchChunkRows(
-        "crm.deal.list",
-        dealField,
-        chunkIds,
-        dealSelect,
-        { CATEGORY_ID: 0 },
-      );
-      if (!res.ok) {
-        markDealFailureForChunk(
-          chunkIds,
-          res.error ?? "crm.deal.list failed",
-        );
+      const res = await fetchChunkRows("crm.deal.list", dealField, chunkIds, dealSelect, { CATEGORY_ID: 0 });
+      const unassignable = res.rows.some((row) => rowTargets(row, dealField, chunkIds).length === 0);
+      if (chunkIds.length > 1 && (!res.ok || res.truncated || res.deadlineReached || unassignable)) {
+        const middle = Math.ceil(chunkIds.length / 2);
+        await process(chunkIds.slice(0, middle));
+        await process(chunkIds.slice(middle));
+        return;
+      }
+      if (!res.ok || unassignable) {
+        markDealFailureForChunk(chunkIds, res.error ?? "Не удалось определить выставку для некоторых сделок");
         return;
       }
       diagnostics.dealRowsLoaded += res.rows.length;
       for (const row of res.rows) recordDealRow(row, chunkIds);
       if (res.truncated || res.deadlineReached) {
         for (const id of chunkIds) {
-          const c = byExpoId.get(id);
-          if (!c) continue;
-          c.deals.truncated = c.deals.truncated || res.truncated;
-          c.deals.deadlineReached =
-            c.deals.deadlineReached || res.deadlineReached;
-          c.partial = true;
+          const counts = byExpoId.get(id);
+          if (!counts) continue;
+          counts.deals.truncated = res.truncated;
+          counts.deals.deadlineReached = res.deadlineReached;
+          counts.partial = true;
         }
       }
-    });
+    };
+    await runChunkedRequests(chunks, concurrency, process);
   };
 
   if (!leadField) {

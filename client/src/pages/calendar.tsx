@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import React, { useMemo, useState, useEffect } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { RefreshCw, BarChart3, ChevronDown, Loader2, Hammer, Filter } from "lucide-react";
@@ -3097,7 +3097,7 @@ function ListView({
   );
 }
 
-function ExpoCountsMini({
+export function ExpoCountsMini({
   expoId,
   state,
 }: {
@@ -3115,12 +3115,13 @@ function ExpoCountsMini({
     data && (data.errors.lead || data.errors.deal) && data.partial,
   );
 
-  const partialMark = data?.partial ? "*" : "";
   const leadDeadline = Boolean(data?.leads.deadlineReached);
   const dealDeadline = Boolean(data?.deals.deadlineReached);
+  const leadIncomplete = Boolean(data?.leads.truncated || leadDeadline);
+  const dealIncomplete = Boolean(data?.deals.truncated || dealDeadline);
 
   const tooltipParts: string[] = [];
-  if (data?.partial) tooltipParts.push("Частичные данные (таймаут или лимит страниц)");
+  if (data?.partial) tooltipParts.push("Данные получены не полностью");
   if (leadDeadline) tooltipParts.push("Лиды: достигнут таймаут");
   if (dealDeadline) tooltipParts.push("Сделки: достигнут таймаут");
   if (data?.errors.lead) tooltipParts.push(`Лиды: ${data.errors.lead}`);
@@ -3148,19 +3149,17 @@ function ExpoCountsMini({
     if (data.errors.lead) {
       return <span className="text-red-700 dark:text-red-300">ошибка</span>;
     }
+    if (leadIncomplete) {
+      return <span className="text-amber-700">неполные данные</span>;
+    }
     return (
       <>
-        <b className="text-foreground">{data.leads.total}{partialMark}</b>{" "}
+        <b className="text-foreground">{data.leads.total}</b>{" "}
         <span className="text-amber-700 dark:text-amber-300">в раб. {data.leads.inWork}</span>
         {" · "}
         <span className="text-red-700 dark:text-red-300">неуд. {data.leads.declined}</span>
         {" · "}
         <span className="text-emerald-700 dark:text-emerald-300">усп. {data.leads.success}</span>
-        {leadDeadline ? (
-          <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
-            таймаут
-          </span>
-        ) : null}
       </>
     );
   };
@@ -3185,19 +3184,17 @@ function ExpoCountsMini({
     if (data.errors.deal) {
       return <span className="text-red-700 dark:text-red-300">ошибка</span>;
     }
+    if (dealIncomplete) {
+      return <span className="text-amber-700">неполные данные</span>;
+    }
     return (
       <>
-        <b className="text-foreground">{data.deals.total}{partialMark}</b>{" "}
+        <b className="text-foreground">{data.deals.total}</b>{" "}
         <span className="text-amber-700 dark:text-amber-300">в раб. {data.deals.inWork}</span>
         {" · "}
         <span className="text-red-700 dark:text-red-300">неуд. {data.deals.unsuccessful}</span>
         {" · "}
         <span className="text-emerald-700 dark:text-emerald-300">усп. {data.deals.successful}</span>
-        {dealDeadline ? (
-          <span className="ml-1 rounded bg-amber-100 px-1 text-[10px] text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
-            таймаут
-          </span>
-        ) : null}
       </>
     );
   };
@@ -3212,7 +3209,7 @@ function ExpoCountsMini({
     >
       <span>Лиды: {renderLeadValue()}</span>
       <span>Сделки: {renderDealValue()}</span>
-      {data ? (
+      {data && !data.errors.deal && !dealIncomplete ? (
         <span>
           Стадии: 8={data.deals.stage8} · 9={data.deals.stage9} · WON={data.deals.stageWon}
         </span>
@@ -3271,6 +3268,9 @@ function StatsCount({
   }
   if (!data) return <span className="text-muted-foreground">н/д</span>;
   const stats = kind === "lead" ? data.leads : data.deals;
+  if (stats.truncated || stats.deadlineReached) {
+    return <span className="text-amber-700" title="Данные загружены не полностью">н/д</span>;
+  }
   return <span className="font-medium tabular-nums">{stats.total}</span>;
 }
 
@@ -3316,7 +3316,8 @@ function BulkCountsBanner({
   }
   if (!diag) return null;
   const failures = diag.leadFailures.length + diag.dealFailures.length;
-  if (failures === 0) return null;
+  const incomplete = Array.from(state.byExpoId?.values() ?? []).some((counts) => counts.partial);
+  if (failures === 0 && !incomplete) return null;
   return (
     <div
       className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900"

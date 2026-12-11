@@ -88,8 +88,8 @@ export const statusGroups: StatusGroups = {
     success: ["CONVERTED"],
   },
   deal: {
-    early: ["NEW", "PREPARATION"],
-    inWork: ["PREPAYMENT_INVOICE", "EXECUTING"],
+    early: ["UC_0TRCG7", "NEW"],
+    inWork: ["PREPARATION", "PREPAYMENT_INVOICE", "EXECUTING", "12", "8"],
     refusal: ["LOSE"],
     lostCompetition: ["APOLOGY"],
     // For the exhibition business, a deal is already considered won once
@@ -303,8 +303,8 @@ export function fallbackLeadGroup(statusTitle?: string): LeadGroupKey {
   const title = (statusTitle ?? "").toLocaleLowerCase("ru-RU");
   if (!title) return "new";
   if (title.includes("нов")) return "new";
-  if (title.includes("качествен") || title.includes("обработ") || title.includes("работ")) return "inWork";
   if (title.includes("отказ") || title.includes("некачествен") || title.includes("junk")) return "declined";
+  if (title.includes("качествен") || title.includes("обработ") || title.includes("работ")) return "inWork";
   if (title.includes("конверт") || title.includes("успех") || title.includes("завершен")) return "success";
   return "inWork";
 }
