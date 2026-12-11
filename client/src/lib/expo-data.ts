@@ -28,10 +28,13 @@ import {
   getExpoFieldsSync,
 } from "./expo-fields";
 import {
+  ACCREDITATION_GROUPS,
   accreditationSelectCodes,
   getAccreditationFieldMap,
   getAccreditationFieldMapSync,
 } from "./expo-accreditation-fields";
+import { accreditationDate, expoHasAccreditationPeriodInMonth } from "./accreditation";
+import { parseDate } from "./format";
 
 export type AccreditationDeadlines = {
   base?: string;
@@ -396,12 +399,13 @@ export function monthBoundsIso(activeMonth: Date): {
   const monthEnd = new Date(y, m + 1, 0, 23, 59, 59, 999);
   const pad = (n: number) => String(n).padStart(2, "0");
   const monthKey = `${y}-${pad(m + 1)}`;
-  // Bitrix accepts ISO-like "YYYY-MM-DD HH:mm:ss" or full ISO; ISO is safe.
+  // These are Bitrix date fields, not instants. Date-only bounds avoid
+  // shifting the first or last day when the viewer is in another time zone.
   return {
     monthStart,
     monthEnd,
-    monthStartIso: monthStart.toISOString(),
-    monthEndIso: monthEnd.toISOString(),
+    monthStartIso: `${monthKey}-01`,
+    monthEndIso: `${monthKey}-${pad(monthEnd.getDate())}`,
     monthKey,
   };
 }
@@ -508,20 +512,20 @@ function expoOverallStartEnd(expo: ExpoItem): {
   const candidates = (
     [expo.installStart, expo.expoStart, expo.installEnd, expo.expoEnd, expo.dismantleStart, expo.dismantleEnd] as Array<string | undefined>
   )
-    .map((v) => (v ? new Date(v).getTime() : NaN))
+    .map((v) => parseDate(v)?.getTime() ?? NaN)
     .filter((n) => Number.isFinite(n)) as number[];
   if (candidates.length === 0) return { start: undefined, end: undefined };
   // Earliest of montage/event starts (fallback to any earliest known date).
   const startCandidates: number[] = [];
-  if (expo.installStart) startCandidates.push(new Date(expo.installStart).getTime());
-  if (expo.expoStart) startCandidates.push(new Date(expo.expoStart).getTime());
+  if (expo.installStart) startCandidates.push(parseDate(expo.installStart)?.getTime() ?? NaN);
+  if (expo.expoStart) startCandidates.push(parseDate(expo.expoStart)?.getTime() ?? NaN);
   const start = startCandidates.filter(Number.isFinite).length
     ? Math.min(...startCandidates.filter(Number.isFinite))
     : Math.min(...candidates);
   // Latest of event/dismantle ends (fallback to latest known date).
   const endCandidates: number[] = [];
-  if (expo.expoEnd) endCandidates.push(new Date(expo.expoEnd).getTime());
-  if (expo.dismantleEnd) endCandidates.push(new Date(expo.dismantleEnd).getTime());
+  if (expo.expoEnd) endCandidates.push(parseDate(expo.expoEnd)?.getTime() ?? NaN);
+  if (expo.dismantleEnd) endCandidates.push(parseDate(expo.dismantleEnd)?.getTime() ?? NaN);
   const end = endCandidates.filter(Number.isFinite).length
     ? Math.max(...endCandidates.filter(Number.isFinite))
     : Math.max(...candidates);
@@ -571,7 +575,7 @@ export async function fetchExposByMonth(
   // on failure — the static EXPO_DATE_FIELDS pins still work.
   try {
     await getExpoFieldDiscovery();
-    await getAccreditationFieldMap();
+    await getAccreditationFieldMap().catch(() => undefined);
   } catch {
     // discovery already records the error in its own notes
   }
@@ -739,8 +743,8 @@ export async function fetchExposByMonth(
     const mE = monthEnd.getTime();
     const visible = normalized
       .filter((expo) => {
-        const s = expo.expoStart ? new Date(expo.expoStart).getTime() : undefined;
-        const e = expo.expoEnd ? new Date(expo.expoEnd).getTime() : undefined;
+        const s = parseDate(expo.expoStart)?.getTime();
+        const e = parseDate(expo.expoEnd)?.getTime();
         if (s === undefined && e === undefined) return false;
         const sv = s ?? e!;
         const ev = e ?? s!;
@@ -825,9 +829,6 @@ export async function fetchExposByMonth(
   };
 }
 
-// Loads only exhibitions with at least one accreditation deadline in the
-// selected month. This intentionally runs on demand (when the checkbox is
-// enabled): ordinary calendar loading remains just as fast as before.
 export function expoHasAccreditationData(expo: ExpoItem): boolean {
   return Object.values(expo.accreditation ?? {}).some((group) =>
     Object.values(group ?? {}).some(Boolean),
@@ -840,51 +841,59 @@ export function expoHasAccreditationDeadlineInMonth(expo: ExpoItem, activeMonth:
   return Object.values(expo.accreditation ?? {}).some((group) =>
     Object.values(group ?? {}).some((raw) => {
       if (!raw) return false;
-      const date = new Date(raw).getTime();
-      return Number.isFinite(date) && date >= start && date <= end;
+      const date = accreditationDate(raw)?.getTime();
+      return date !== undefined && date >= start && date <= end;
     }),
   );
 }
 
+export type AccreditationMonthLoadResult = { items: ExpoItem[]; incomplete: boolean };
+
 export async function fetchExposWithAccreditationDeadlinesByMonth(
   activeMonth: Date,
-): Promise<ExpoItem[]> {
+): Promise<AccreditationMonthLoadResult> {
   const { monthStartIso, monthEndIso } = monthBoundsIso(activeMonth);
-  try {
-    await getExpoFieldDiscovery();
-    await getAccreditationFieldMap();
-  } catch {
-    // The list remains usable with whatever field discovery already has.
-  }
-  const codes = accreditationSelectCodes();
-  if (codes.length === 0) return [];
+  const fieldMap = await getAccreditationFieldMap();
+  const nextMonthEnd = monthBoundsIso(new Date(activeMonth.getFullYear(), activeMonth.getMonth() + 1, 1)).monthEndIso;
+  const filters = ACCREDITATION_GROUPS.flatMap((group) => {
+    const base = fieldMap[group.fields.base];
+    const fifty = fieldMap[group.fields.fifty];
+    const hundred = fieldMap[group.fields.hundred];
+    const futureExhibition = { [`>=${EXPO_DATE_FIELDS.eventStart}`]: monthStartIso };
+    return [
+      ...(base ? [{ ...futureExhibition, [`>=${base}`]: monthStartIso, [`<=${base}`]: nextMonthEnd }] : []),
+      ...(fifty ? [{ ...futureExhibition, [`<=${fifty}`]: monthEndIso }] : []),
+      ...(hundred ? [{ ...futureExhibition, [`<=${hundred}`]: monthEndIso }] : []),
+    ];
+  });
+  if (!filters.length) return { items: [], incomplete: true };
   const select = buildMonthExpoSelect();
-  const responses = await Promise.allSettled(
-    codes.map((code) =>
+  const byId = new Map<number, ExpoItem>();
+  let incomplete = filters.length < 12;
+  // Keep the burst small: Bitrix may reject too many simultaneous REST calls.
+  for (let offset = 0; offset < filters.length; offset += 3) {
+    const responses = await Promise.allSettled(filters.slice(offset, offset + 3).map((filter) =>
       listAllBxDetailed<CrmItem>(
         "crm.item.list",
-        {
-          entityTypeId: EXPO_ENTITY_TYPE_ID,
-          filter: { [`>=${code}`]: monthStartIso, [`<=${code}`]: monthEndIso },
-          select,
-          order: { id: "DESC" },
-          start: 0,
-        },
-        { timeoutMs: MONTH_EXPO_REQUEST_TIMEOUT_MS, maxPages: 3, deadlineMs: MONTH_EXPO_REQUEST_TIMEOUT_MS * 2 },
+        { entityTypeId: EXPO_ENTITY_TYPE_ID, filter, select, order: { id: "DESC" }, start: 0 },
+        { timeoutMs: MONTH_EXPO_REQUEST_TIMEOUT_MS, maxPages: 10, deadlineMs: MONTH_EXPO_REQUEST_TIMEOUT_MS * 2 },
       ),
-    ),
-  );
-  const byId = new Map<number, ExpoItem>();
-  for (const response of responses) {
-    if (response.status !== "fulfilled") continue;
-    for (const row of response.value.rows) {
-      const expo = normalizeExpo(row);
-      if (expo.id > 0 && expoHasAccreditationDeadlineInMonth(expo, activeMonth)) {
-        byId.set(expo.id, expo);
+    ));
+    for (const response of responses) {
+      if (response.status !== "fulfilled") {
+        incomplete = true;
+        continue;
+      }
+      if (response.value.truncated || response.value.deadlineReached) incomplete = true;
+      for (const row of response.value.rows) {
+        const expo = normalizeExpo(row);
+        if (expo.id > 0 && (expoHasAccreditationPeriodInMonth(expo, activeMonth) || expoHasAccreditationDeadlineInMonth(expo, activeMonth))) {
+          byId.set(expo.id, expo);
+        }
       }
     }
   }
-  return Array.from(byId.values()).sort(compareMergedExpos);
+  return { items: Array.from(byId.values()).sort(compareMergedExpos), incomplete };
 }
 
 // --- Year-scoped exhibition loader -----------------------------------------
@@ -1006,6 +1015,9 @@ export type FetchExpoOutcome =
 
 export async function fetchExpoOutcome(id: string | number): Promise<FetchExpoOutcome> {
   try {
+    // Field discovery must complete before normalizing the item, including
+    // when the detail page is opened directly instead of from the calendar.
+    await getAccreditationFieldMap().catch(() => undefined);
     const data = await callBx<{ item: CrmItem }>("crm.item.get", {
       entityTypeId: EXPO_ENTITY_TYPE_ID,
       id,

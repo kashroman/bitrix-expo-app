@@ -77,7 +77,8 @@ export async function getAccreditationFieldMap(): Promise<AccreditationFieldMap>
     const match = Object.entries(discovery.rawFields).find(([, field]) => labelOf(field) === expected);
     if (match) found[key] = match[0];
   }
-  cached = found;
+  // Do not permanently cache an empty map after a temporary discovery error.
+  if (!discovery.error) cached = found;
   return found;
 }
 

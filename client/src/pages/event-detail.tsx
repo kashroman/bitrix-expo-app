@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Shell, PageTitle, LoadingRows } from "./shell";
 import { LeadFunnel, DealFunnel } from "@/components/funnel";
+import { AccreditationCard } from "@/components/accreditation-card";
 import {
   buildExpoAggregate,
   fetchDealStages,
@@ -136,6 +137,10 @@ export default function EventDetailPage({
                 </CardContent>
               </Card>
             </div>
+          </div>
+
+          <div className="mt-4">
+            <AccreditationCard expo={foundData.expo} />
           </div>
 
           <div className="mt-4 grid gap-4 lg:grid-cols-2">

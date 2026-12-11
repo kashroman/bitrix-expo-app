@@ -317,8 +317,13 @@ async function fetchAndDetect(): Promise<ExpoFieldDiscovery> {
 // fetch the first time it is called.
 export function getExpoFieldDiscovery(): Promise<ExpoFieldDiscovery> {
   if (!cache) {
-    cache = fetchAndDetect().catch((err) => {
-      cache = undefined; // allow retry on next call
+    cache = fetchAndDetect().then((result) => {
+      // fetchAndDetect can return a fallback together with an error. A later
+      // refresh must retry field discovery rather than cache that failure.
+      if (result.error) cache = undefined;
+      return result;
+    }).catch((err) => {
+      cache = undefined;
       throw err;
     });
   }

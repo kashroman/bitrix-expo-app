@@ -24,7 +24,6 @@ import {
   fetchExpoList,
   fetchExposByMonth,
   fetchExposWithAccreditationDeadlinesByMonth,
-  expoHasAccreditationData,
   fetchDealStages,
   fetchDealStagesDetailed,
   fetchMonthlyDealsByRecentScan,
@@ -42,6 +41,7 @@ import type {
   MonthExpoLoadResult,
   RecentScanResult,
   StatusRef,
+  AccreditationMonthLoadResult,
 } from "@/lib/expo-data";
 import type { CrmItem } from "@/lib/bitrix";
 import { formatDateRange, parseDate, formatValue } from "@/lib/format";
@@ -186,7 +186,8 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
   const activeIsError = usesMonthScopedExpos
     ? monthExpos.isError ||
       (monthDataIsForActiveMonth &&
-        Boolean(monthExpos.data?.diagnostics.error))
+        Boolean(monthExpos.data?.diagnostics.error) &&
+        !monthExpos.data?.diagnostics.attempts.some((attempt) => attempt.ok))
     : expos.isError;
   const activeError = usesMonthScopedExpos
     ? (monthDataIsForActiveMonth
@@ -226,10 +227,9 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     });
   }, [activeExpos, responsible, search, period]);
 
-  // Future exhibitions are fetched only after the accreditation switch is
-  // enabled. They are added when one of their deadlines falls in the open
-  // month, even if the exhibition itself takes place later.
-  const accreditationExposQuery = useQuery<ExpoItem[]>({
+  // Future exhibitions can be relevant even when their next deadline is in a
+  // different month: a 0% or surcharge period may already cross this month.
+  const accreditationExposQuery = useQuery<AccreditationMonthLoadResult>({
     queryKey: ["expo-accreditation-deadlines-month", activeMonthKey],
     queryFn: () => fetchExposWithAccreditationDeadlinesByMonth(activeMonth),
     enabled: isBitrix && view === "gantt" && showAccreditation,
@@ -240,7 +240,7 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
   const ganttCandidates = useMemo(() => {
     if (!showAccreditation) return filtered;
     const byId = new Map(filtered.map((expo) => [expo.id, expo]));
-    for (const expo of accreditationExposQuery.data ?? []) byId.set(expo.id, expo);
+    for (const expo of accreditationExposQuery.data?.items ?? []) byId.set(expo.id, expo);
     return Array.from(byId.values());
   }, [accreditationExposQuery.data, filtered, showAccreditation]);
 
@@ -383,16 +383,12 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     if (!onlyWithDeals) return ganttCandidates;
     const byExpoId = filteredBuildSchedule?.byExpoId;
     if (!byExpoId) return [];
-    return ganttCandidates.filter(
-      (expo) =>
-        (byExpoId.get(Number(expo.id)) ?? []).length > 0 ||
-        (showAccreditation && expoHasAccreditationData(expo)),
-    );
-  }, [ganttCandidates, filteredBuildSchedule?.byExpoId, onlyWithDeals, showAccreditation]);
+    return ganttCandidates.filter((expo) => (byExpoId.get(Number(expo.id)) ?? []).length > 0);
+  }, [ganttCandidates, filteredBuildSchedule?.byExpoId, onlyWithDeals]);
 
   const counterExpoIds = useMemo(
-    () => exposOverlappingMonth(visibleExpos, activeMonth).map((expo) => expo.id),
-    [activeMonth, visibleExpos],
+    () => visibleExpos.map((expo) => expo.id),
+    [visibleExpos],
   );
   const bulkCounts = useBulkExpoCounts(counterExpoIds, {
     enabled: isBitrix && counterExpoIds.length > 0,
@@ -502,6 +498,22 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
 
       <BulkCountsBanner state={bulkCounts} expoCount={counterExpoIds.length} />
 
+      {monthDataIsForActiveMonth && monthExpos.data?.diagnostics.error && !activeIsError ? (
+        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" role="status">
+          Некоторые выставки могли не загрузиться. Нажмите «Обновить» и проверьте соединение с Битриксом.
+        </div>
+      ) : null}
+      {accreditationExposQuery.isFetching ? (
+        <div className="mb-4 flex items-center gap-2 text-sm text-muted-foreground" role="status">
+          <Loader2 className="h-4 w-4 animate-spin" /> Загружаем сроки аккредитации будущих выставок…
+        </div>
+      ) : null}
+      {accreditationExposQuery.isError || accreditationExposQuery.data?.incomplete ? (
+        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" role="status">
+          Не удалось загрузить все сроки аккредитации будущих выставок. Нажмите «Обновить» и проверьте соединение с Битриксом.
+        </div>
+      ) : null}
+
       <Card>
         <CardHeader><CardTitle className="text-lg">Выставки ({visibleExpos.length})</CardTitle></CardHeader>
         <CardContent>
@@ -534,6 +546,10 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
                 visibleExpos.length === 0
                   ? ganttIsFetchingNewMonth
                     ? "Загрузка выставок за выбранный месяц…"
+                    : onlyWithDeals && buildScheduleQuery.isFetching
+                      ? "Загрузка сделок по выставкам…"
+                      : onlyWithDeals && sortedStageKey.length === 0
+                        ? "Выберите стадии сделок или снимите фильтр «Только выставки со сделками»."
                     : onlyWithDeals
                       ? "Нет выставок со сделками, подходящими под выбранные стадии и менеджеров."
                       : "Выставок в выбранном месяце не найдено."
@@ -705,18 +721,9 @@ function GanttView({
         selectedStageIds={selectedStageIds}
         showAccreditation={showAccreditation}
       />
-      {dealsDiagnostics ? (
-        <div
-          className="text-[11px] text-muted-foreground"
-          data-testid="gantt-deals-diagnostics"
-        >
-          Запросов: {dealsDiagnostics.dealRequests} · строк загружено:{" "}
-          {dealsDiagnostics.dealRowsLoaded} · сделок в календаре:{" "}
-          {dealsDiagnostics.dealRowsKept}
-          {dealsDiagnostics.dealFailures.length > 0
-            ? ` · ошибок: ${dealsDiagnostics.dealFailures.length}`
-            : ""}
-          {" · "}за {dealsDiagnostics.durationMs} мс
+      {dealsDiagnostics && dealsDiagnostics.dealFailures.length > 0 ? (
+        <div className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900" data-testid="gantt-deals-diagnostics">
+          Некоторые сделки могли не загрузиться. Нажмите «Обновить» и проверьте соединение с Битриксом.
         </div>
       ) : null}
     </div>
@@ -3284,8 +3291,7 @@ function BulkCountsBanner({
       >
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
         <span>
-          Загрузка счётчиков лидов и сделок для {expoCount} выставок (chunked
-          batch)…
+          Загрузка данных по лидам и сделкам…
         </span>
       </div>
     );
@@ -3310,23 +3316,14 @@ function BulkCountsBanner({
   }
   if (!diag) return null;
   const failures = diag.leadFailures.length + diag.dealFailures.length;
+  if (failures === 0) return null;
   return (
     <div
-      className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-muted bg-muted/40 p-2 text-[11px] text-muted-foreground"
+      className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900"
       data-testid="bulk-counts-diag"
       title={[...diag.leadFailures, ...diag.dealFailures].join(" · ") || undefined}
     >
-      <span>
-        Счётчики: {diag.expoIdsRequested} выставок,{" "}
-        {diag.leadRequests} запросов лидов · {diag.dealRequests} запросов сделок,{" "}
-        {diag.leadRowsLoaded + diag.dealRowsLoaded} записей за{" "}
-        {(diag.durationMs / 1000).toFixed(1)} с
-      </span>
-      {failures > 0 ? (
-        <span className="text-amber-700 dark:text-amber-300">
-          ошибок: {failures}
-        </span>
-      ) : null}
+      <span>Часть данных по лидам и сделкам не загрузилась.</span>
       <Button
         variant="outline"
         size="sm"

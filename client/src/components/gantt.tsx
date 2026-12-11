@@ -1,5 +1,5 @@
 import { useMemo, useState, useEffect } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { AlertTriangle, ChevronLeft, ChevronRight } from "lucide-react";
 import {
   PHASE_FILLS,
 } from "@/lib/config";
@@ -9,11 +9,19 @@ import {
 } from "@/lib/stage-colors";
 import { BuildScheduleDeal, ExpoItem } from "@/lib/expo-data";
 import {
-  ACCREDITATION_GROUPS,
   AccreditationGroupKey,
   AccreditationLevel,
 } from "@/lib/expo-accreditation-fields";
 import { parseDate } from "@/lib/format";
+import {
+  accreditationDeadlineGroups,
+  accreditationDate,
+  accreditationSegmentsForMonth,
+  accreditationGroupWarning,
+  type AccreditationDeadlineGroup,
+  type AccreditationSegment,
+} from "@/lib/accreditation";
+export { accreditationDeadlineGroups, accreditationDeadlines, accreditationSegmentsForMonth } from "@/lib/accreditation";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -140,120 +148,15 @@ const MONTH_NAMES_RU = [
 const DAY_HEIGHT_BASE = 56;
 
 type Phase = { key: "mount" | "expo" | "dismantle"; start: Date; end: Date };
-type AccreditationDeadline = {
-  key: string;
-  level: AccreditationLevel;
-  label: string;
-  date: Date;
-};
-
-export type AccreditationDeadlineGroup = {
-  key: AccreditationGroupKey;
-  label: string;
-  deadlines: AccreditationDeadline[];
-};
-
-export type AccreditationSegment = AccreditationDeadline & {
-  start: Date;
-  end: Date;
-};
-
-const ACCREDITATION_LEVELS: Array<{ key: AccreditationLevel; label: string; className: string }> = [
-  { key: "base", label: "0%", className: "bg-emerald-200 border-emerald-400 text-emerald-950" },
-  { key: "fifty", label: "+50%", className: "bg-amber-200 border-amber-400 text-amber-950" },
-  { key: "hundred", label: "+100%", className: "bg-red-200 border-red-400 text-red-950" },
-];
-
-function levelMeta(level: AccreditationLevel) {
-  return ACCREDITATION_LEVELS.find((item) => item.key === level)!;
-}
-
 function accreditationBarClass(level: AccreditationLevel): string {
-  return level === "base"
-    ? "bg-emerald-300"
-    : level === "fifty"
-      ? "bg-amber-300"
-      : "bg-red-300";
+  return level === "base" ? "bg-emerald-400" : level === "fifty" ? "bg-amber-400" : "bg-red-400";
 }
 
 function accreditationTextClass(level: AccreditationLevel): string {
-  return level === "base"
-    ? "text-emerald-800"
-    : level === "fifty"
-      ? "text-amber-800"
-      : "text-red-800";
+  return level === "base" ? "text-emerald-800" : level === "fifty" ? "text-amber-800" : "text-red-800";
 }
 
 const ACCREDITATION_CONTOUR = "-1px 0 #fff, 0 1px #fff, 1px 0 #fff, 0 -1px #fff";
-
-export function accreditationDeadlineGroups(expo: ExpoItem): AccreditationDeadlineGroup[] {
-  const data = expo.accreditation;
-  if (!data) return [];
-  return ACCREDITATION_GROUPS.flatMap((group) => {
-    const source = data[group.key];
-    const deadlines = ACCREDITATION_LEVELS.flatMap((level) => {
-      const date = parseDate(source?.[level.key]);
-      return date
-        ? [{
-            key: `${group.key}-${level.key}`,
-            level: level.key,
-            label: level.label,
-            date,
-          }]
-        : [];
-    });
-    return deadlines.length ? [{ key: group.key, label: group.label, deadlines }] : [];
-  });
-}
-
-// Kept as a compact flat view for code which only needs all deadline points.
-export function accreditationDeadlines(expo: ExpoItem): AccreditationDeadline[] {
-  return accreditationDeadlineGroups(expo).flatMap((group) => group.deadlines);
-}
-
-function addDays(date: Date, days: number): Date {
-  const result = stripTime(date);
-  result.setDate(result.getDate() + days);
-  return result;
-}
-
-function isAccreditationBaseVisibleInMonth(baseDeadline: Date, year: number, month: number): boolean {
-  const deadlineMonth = new Date(baseDeadline.getFullYear(), baseDeadline.getMonth(), 1);
-  const previousMonth = new Date(baseDeadline.getFullYear(), baseDeadline.getMonth() - 1, 1);
-  return (
-    (deadlineMonth.getFullYear() === year && deadlineMonth.getMonth() === month) ||
-    (previousMonth.getFullYear() === year && previousMonth.getMonth() === month)
-  );
-}
-
-// Every configured date is the last day of the corresponding coefficient.
-// The next coefficient starts on the following day.  A 0% period has no
-// stored start date, so it starts at the left edge of the visible month and
-// is deliberately limited to the deadline month and the preceding month.
-export function accreditationSegmentsForMonth(
-  group: AccreditationDeadlineGroup,
-  year: number,
-  month: number,
-): AccreditationSegment[] {
-  const result: AccreditationSegment[] = [];
-  const visibleStart = monthStartOf(year, month);
-  const visibleEnd = monthEndOf(year, month);
-  let previousEnd: Date | undefined;
-  for (const deadline of group.deadlines) {
-    if (deadline.level === "base" && !isAccreditationBaseVisibleInMonth(deadline.date, year, month)) {
-      previousEnd = deadline.date;
-      continue;
-    }
-    const start = previousEnd
-      ? addDays(previousEnd, 1)
-      : monthStartOf(year, month);
-    if (start <= deadline.date && start <= visibleEnd && deadline.date >= visibleStart) {
-      result.push({ ...deadline, start, end: deadline.date });
-    }
-    previousEnd = deadline.date;
-  }
-  return result;
-}
 
 function stripTime(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate());
@@ -302,6 +205,13 @@ function clipToMonth(
   const startDay = new Date(clippedStart).getDate();
   const endDay = new Date(clippedEnd).getDate();
   return { startDay, endDay };
+}
+
+function clipAccreditationSegment(segment: AccreditationSegment, expo: ExpoItem, year: number, month: number) {
+  // An unspecified end is not a deadline. Limit its visual length to the
+  // exhibition's last day, so a line does not continue after the event.
+  const end = segment.end ?? accreditationDate(expo.expoEnd) ?? monthEndOf(year, month);
+  return end < segment.start ? undefined : clipToMonth({ start: segment.start, end }, year, month);
 }
 
 export function GanttTimeline({
@@ -366,12 +276,18 @@ export function GanttTimeline({
 
   const sortedExpos = useMemo(() => {
     return [...expos].sort((a, b) => {
+      const overlapsMonth = (expo: ExpoItem) => {
+        const range = expoOverallRange(expo);
+        return Boolean(range && range.start <= monthEndOf(year, month) && range.end >= monthStartOf(year, month));
+      };
+      const groupOrder = Number(!overlapsMonth(a)) - Number(!overlapsMonth(b));
+      if (groupOrder) return groupOrder;
       const sa = parseDate(a.expoStart)?.getTime() ?? Number.POSITIVE_INFINITY;
       const sb = parseDate(b.expoStart)?.getTime() ?? Number.POSITIVE_INFINITY;
       if (sa === sb) return a.title.localeCompare(b.title, "ru-RU");
       return sa - sb;
     });
-  }, [expos]);
+  }, [expos, year, month]);
 
   const yearOptions = useMemo(() => {
     const set = new Set<number>();
@@ -412,81 +328,90 @@ export function GanttTimeline({
       />
 
       <div className="mt-3 overflow-hidden rounded-md border bg-background">
-        <div
-          className="grid min-w-0 items-stretch border-b bg-background/95 text-xs"
-          style={{
-            gridTemplateColumns: `${LEFT_COL_PX}px repeat(${totalDays}, minmax(0, 1fr))`,
-          }}
-        >
-          <div className="flex items-center border-r px-3 py-2 font-medium uppercase tracking-wide text-muted-foreground">
-            Выставка
-          </div>
-          {Array.from({ length: totalDays }, (_, i) => {
-            const dayNum = i + 1;
-            const date = new Date(year, month, dayNum);
-            const dow = date.getDay();
-            const isWeekend = dow === 0 || dow === 6;
-            const isToday = dayNum === todayIndex;
-            return (
-              <div
-                key={dayNum}
-                className={`flex min-w-0 flex-col items-center justify-center border-r py-1 text-[10px] tabular-nums ${
-                  isWeekend ? "bg-muted/40" : ""
-                } ${isToday ? "bg-primary/10 font-semibold text-primary" : "text-muted-foreground"}`}
-                title={date.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" })}
-              >
-                <span className="leading-none">{dayNum}</span>
-                <span className="leading-none text-[9px] opacity-70">
-                  {["вс", "пн", "вт", "ср", "чт", "пт", "сб"][dow]}
-                </span>
+        <div className="overflow-x-auto" aria-label="Диаграмма выставок">
+          <div style={{ minWidth: `${LEFT_COL_PX + totalDays * 26}px` }}>
+            <div
+              className="grid min-w-0 items-stretch border-b bg-background/95 text-xs"
+              style={{
+                gridTemplateColumns: `${LEFT_COL_PX}px repeat(${totalDays}, minmax(0, 1fr))`,
+              }}
+            >
+              <div className="sticky left-0 z-20 flex items-center border-r bg-background px-3 py-2 font-medium uppercase tracking-wide text-muted-foreground">
+                Выставка
               </div>
-            );
-          })}
+              {Array.from({ length: totalDays }, (_, i) => {
+                const dayNum = i + 1;
+                const date = new Date(year, month, dayNum);
+                const dow = date.getDay();
+                const isWeekend = dow === 0 || dow === 6;
+                const isToday = dayNum === todayIndex;
+                return (
+                  <div
+                    key={dayNum}
+                    className={`flex min-w-0 flex-col items-center justify-center border-r py-1 text-[10px] tabular-nums ${
+                      isWeekend ? "bg-muted/40" : ""
+                    } ${isToday ? "bg-primary/10 font-semibold text-primary" : "text-muted-foreground"}`}
+                    title={date.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" })}
+                  >
+                    <span className="leading-none">{dayNum}</span>
+                    <span className="leading-none text-[9px] opacity-70">
+                      {["вс", "пн", "вт", "ср", "чт", "пт", "сб"][dow]}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {isEmpty ? (
+              <EmptyGridBody
+                year={year}
+                month={month}
+                totalDays={totalDays}
+                todayIndex={todayIndex}
+                text={emptyText}
+              />
+            ) : null}
+
+            {sortedExpos.map((expo, rowIndex) => {
+              const phases = phasesOf(expo);
+              const deals = sortDealsByStage(
+                dealsByExpoId?.get(Number(expo.id)) ?? [],
+                stageSorts,
+              );
+              const allGroups = showAccreditation ? accreditationDeadlineGroups(expo) : [];
+              const accreditationGroups = allGroups.filter((group) =>
+                accreditationSegmentsForMonth(group, year, month).some((segment) => clipAccreditationSegment(segment, expo, year, month)),
+              );
+              const accreditationWarnings = allGroups.map(accreditationGroupWarning).filter((warning): warning is string => Boolean(warning));
+              const accreditationHeight = accreditationGroups.length ? 8 + accreditationGroups.length * 22 : 0;
+              const rowHeight = Math.max(
+                dealRowHeight(deals.length) + accreditationHeight,
+                DAY_HEIGHT_BASE + accreditationHeight,
+              );
+              return (
+                <ExpoRow
+                  key={expo.id}
+                  expo={expo}
+                  rowIndex={rowIndex}
+                  year={year}
+                  month={month}
+                  totalDays={totalDays}
+                  todayIndex={todayIndex}
+                  phases={phases}
+                  rowHeight={rowHeight}
+                  deals={deals}
+                  onSelect={onSelect}
+                  onSelectDeal={onSelectDeal}
+                  stageTitles={stageTitles}
+                  stageColors={stageColors}
+                  renderRight={renderRight}
+                  accreditationGroups={accreditationGroups}
+                  accreditationWarnings={accreditationWarnings}
+                />
+              );
+            })}
+          </div>
         </div>
-
-        {isEmpty ? (
-          <EmptyGridBody
-            year={year}
-            month={month}
-            totalDays={totalDays}
-            todayIndex={todayIndex}
-            text={emptyText}
-          />
-        ) : null}
-
-        {sortedExpos.map((expo, rowIndex) => {
-          const phases = phasesOf(expo);
-          const deals = sortDealsByStage(
-            dealsByExpoId?.get(Number(expo.id)) ?? [],
-            stageSorts,
-          );
-          const accreditationRows = showAccreditation ? accreditationDeadlineGroups(expo).length : 0;
-          const accreditationHeight = accreditationRows ? 8 + accreditationRows * 22 : 0;
-          const rowHeight = Math.max(
-            dealRowHeight(deals.length) + accreditationHeight,
-            DAY_HEIGHT_BASE + accreditationHeight,
-          );
-          return (
-            <ExpoRow
-              key={expo.id}
-              expo={expo}
-              rowIndex={rowIndex}
-              year={year}
-              month={month}
-              totalDays={totalDays}
-              todayIndex={todayIndex}
-              phases={phases}
-              rowHeight={rowHeight}
-              deals={deals}
-              onSelect={onSelect}
-              onSelectDeal={onSelectDeal}
-              stageTitles={stageTitles}
-              stageColors={stageColors}
-              renderRight={renderRight}
-              showAccreditation={showAccreditation}
-            />
-          );
-        })}
 
         <GanttLegendBar
           selectedStageIds={selectedStageIds}
@@ -513,7 +438,8 @@ function ExpoRow({
   stageTitles,
   stageColors,
   renderRight,
-  showAccreditation,
+  accreditationGroups,
+  accreditationWarnings,
 }: {
   expo: ExpoItem;
   rowIndex: number;
@@ -529,12 +455,12 @@ function ExpoRow({
   stageTitles?: Map<string, string>;
   stageColors?: Map<string, string>;
   renderRight?: (expo: ExpoItem) => React.ReactNode;
-  showAccreditation?: boolean;
+  accreditationGroups: AccreditationDeadlineGroup[];
+  accreditationWarnings: string[];
 }) {
   const dealList = deals ?? [];
   const dealRange = dealList.length > 0 ? expoOverallRange(expo) : undefined;
   const dealClip = dealRange ? clipToMonth(dealRange, year, month) : undefined;
-  const accreditationGroups = showAccreditation ? accreditationDeadlineGroups(expo) : [];
   const deadlineRowsHeight = accreditationGroups.length ? 8 + accreditationGroups.length * 22 : 0;
   const accreditationTop = Math.max(0, rowHeight - deadlineRowsHeight);
   return (
@@ -548,11 +474,18 @@ function ExpoRow({
       <button
         type="button"
         onClick={() => onSelect(expo)}
-        className="flex flex-col justify-center border-r bg-background/70 px-3 py-2 text-left text-sm hover:bg-accent/60"
+        className="sticky left-0 z-[12] flex flex-col justify-center border-r bg-background px-3 py-2 text-left text-sm hover:bg-accent"
         data-testid={`gantt-row-${expo.id}`}
         title={expo.title}
       >
-        <div className="truncate font-medium">{expo.title}</div>
+        <div className="flex min-w-0 items-center gap-1 font-medium">
+          <span className="truncate">{expo.title}</span>
+          {accreditationWarnings.length ? (
+            <span title={accreditationWarnings.join("; ")} aria-label={accreditationWarnings.join("; ")}>
+              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+            </span>
+          ) : null}
+        </div>
         <div className="truncate text-xs text-muted-foreground">
           {formatShortRange(expo.expoStart, expo.expoEnd)}
         </div>
@@ -621,56 +554,47 @@ function ExpoRow({
           );
         })}
 
-        {accreditationGroups.flatMap((group, groupIndex) =>
-          accreditationSegmentsForMonth(group, year, month).map((segment) => {
-            const clip = clipToMonth({ start: segment.start, end: segment.end }, year, month);
+        {accreditationGroups.flatMap((group, groupIndex) => {
+          const segments = accreditationSegmentsForMonth(group, year, month).filter((segment) => clipAccreditationSegment(segment, expo, year, month));
+          return segments.map((segment, segmentIndex) => {
+            const clip = clipAccreditationSegment(segment, expo, year, month);
             if (!clip) return null;
             const left = ((clip.startDay - 1) / totalDays) * 100;
             const width = ((clip.endDay - clip.startDay + 1) / totalDays) * 100;
-            const meta = levelMeta(segment.level);
-            const top = accreditationTop + 10 + groupIndex * 22;
-            const labelAtEnd = segment.level === "base";
+            const top = accreditationTop + 4 + groupIndex * 22;
+            const showEndLabel = segment.level === "base" && segment.end &&
+              segment.end.getFullYear() === year && segment.end.getMonth() === month;
             const tooltip = segment.level === "base"
-              ? `${group.label} · 0% до ${formatShort(segment.end)}`
-              : `${group.label} · ${meta.label} с ${formatShort(segment.start)} по ${formatShort(segment.end)}`;
+              ? `${group.label} · 0% до ${formatShort(segment.end!)}`
+              : `${group.label} · ${segment.label} с ${formatShort(segment.start)}${segment.end ? ` по ${formatShort(segment.end)}` : ` · дата окончания не указана${accreditationDate(expo.expoEnd) ? "; полоса показана до конца выставки" : ""}`}`;
             return (
-              <div
+              <button
+                type="button"
                 key={`accreditation-${segment.key}`}
-                className={`absolute z-[5] flex h-[5px] min-w-[2px] items-center ${accreditationBarClass(segment.level)}`}
+                className="absolute z-[5] flex h-[18px] min-w-[2px] items-center text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                 style={{ left: `${left}%`, width: `${width}%`, top: `${top}px` }}
+                onClick={() => onSelect(expo)}
                 title={tooltip}
+                aria-label={tooltip}
                 data-testid={`gantt-accreditation-${expo.id}-${segment.key}`}
               >
-                {segment.level === "base" && clip.startDay === 1 ? (
-                  <span
-                    className="absolute left-1 top-1/2 -translate-y-1/2 text-foreground"
-                    style={{ filter: "drop-shadow(-1px 0 white) drop-shadow(1px 0 white) drop-shadow(0 1px white) drop-shadow(0 -1px white)" }}
-                    aria-label={group.label}
-                  >
+                <span className={`pointer-events-none absolute inset-x-0 top-1/2 h-[5px] -translate-y-1/2 ${accreditationBarClass(segment.level)}`} />
+                {segmentIndex === 0 ? (
+                  <span className="pointer-events-none absolute left-1 top-1/2 -translate-y-1/2" style={{ filter: "drop-shadow(-1px 0 white) drop-shadow(1px 0 white) drop-shadow(0 1px white) drop-shadow(0 -1px white)" }}>
                     <AccreditationIcon group={group.key} />
                   </span>
                 ) : null}
-                <span
-                  className={`absolute px-0.5 text-[8px] font-semibold leading-none ${accreditationTextClass(segment.level)} ${labelAtEnd ? "right-0 translate-x-1/2" : "left-0 -translate-x-1/2"}`}
-                  style={{ textShadow: ACCREDITATION_CONTOUR }}
-                >
-                  {meta.label}
-                </span>
-              </div>
+                {(segment.level !== "base" || showEndLabel) ? (
+                  <span
+                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 text-[11px] font-semibold leading-none ${accreditationTextClass(segment.level)} ${segment.level === "base" ? "right-1" : segmentIndex === 0 ? "left-7" : "left-1"}`}
+                    style={{ textShadow: ACCREDITATION_CONTOUR }}
+                  >
+                    {segment.label}
+                  </span>
+                ) : null}
+              </button>
             );
-          }),
-        )}
-
-        {accreditationGroups.map((group, groupIndex) => {
-          const top = accreditationTop + 11 + groupIndex * 22;
-          return (
-            <div
-              key={`accreditation-line-${group.key}`}
-              className="pointer-events-none absolute z-[4] h-px bg-muted-foreground/25"
-              style={{ left: "0%", right: "0%", top: `${top}px` }}
-              aria-hidden
-            />
-          );
+          });
         })}
 
         <button
@@ -723,7 +647,7 @@ function ExpoRow({
 function AccreditationIcon({ group }: { group: AccreditationGroupKey }) {
   if (group === "singleStorey" || group === "doubleStorey") {
     return (
-      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[10px] font-semibold text-foreground">
+      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[13px] font-semibold text-foreground">
         {group === "singleStorey" ? "1" : "2"}
       </span>
     );

@@ -12,6 +12,7 @@ import {
 } from "../../client/src/components/gantt.tsx";
 import type { BuildScheduleDeal, ExpoItem } from "../../client/src/lib/expo-data.ts";
 import { stageDisplayColor } from "../../client/src/lib/stage-colors.ts";
+import { accreditationDate, accreditationGroupWarning } from "../../client/src/lib/accreditation.ts";
 
 function expoWithDates(
   installStart: string,
@@ -153,7 +154,7 @@ describe("accreditation deadlines", () => {
         dates: group.deadlines.map((deadline) => ({
           key: deadline.key,
           label: deadline.label,
-          date: deadline.date.toISOString().slice(0, 10),
+          date: `${deadline.date.getFullYear()}-${String(deadline.date.getMonth() + 1).padStart(2, "0")}-${String(deadline.date.getDate()).padStart(2, "0")}`,
         })),
       })),
       [
@@ -194,7 +195,7 @@ describe("accreditation deadlines", () => {
       accreditationSegmentsForMonth(group, 2026, 9).map((segment) => [
         segment.level,
         segment.start.getDate(),
-        segment.end.getDate(),
+        segment.end?.getDate(),
       ]),
       [["base", 1, 5]],
     );
@@ -204,32 +205,72 @@ describe("accreditation deadlines", () => {
     );
   });
 
-  it("starts each surcharge on the day after the previous deadline", () => {
+  it("uses the entered surcharge start dates instead of treating them as deadlines", () => {
     const expo = {
-      id: 1,
-      title: "Expo #1",
-      accreditation: {
-        singleStorey: {
-          base: "2026-10-21",
-          fifty: "2026-11-12",
-          hundred: "2026-11-20",
-        },
-      },
+      id: 688,
+      title: "Металл-Экспо 2026",
+      accreditation: { singleStorey: { base: "2026-10-15", fifty: "2026-10-16", hundred: "2026-10-30" } },
       raw: {},
     } as ExpoItem;
+    const dateKey = (date: Date | undefined) => date
+      ? `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
+      : undefined;
+    assert.deepEqual(accreditationSegmentsForMonth(accreditationDeadlineGroups(expo)[0], 2026, 9).map((segment) => ({
+      level: segment.level, start: dateKey(segment.start), end: dateKey(segment.end),
+    })), [
+      { level: "base", start: "2026-10-01", end: "2026-10-15" },
+      { level: "fifty", start: "2026-10-16", end: "2026-10-29" },
+      { level: "hundred", start: "2026-10-30", end: undefined },
+    ]);
+  });
+
+  it("does not invent dates between the base deadline and the next rate", () => {
+    const expo = { id: 724, title: "Электрические сети", accreditation: {
+      singleStorey: { base: "2026-10-23", fifty: "2026-10-26", hundred: "2026-11-10" },
+    }, raw: {} } as ExpoItem;
+    const segments = accreditationSegmentsForMonth(accreditationDeadlineGroups(expo)[0], 2026, 9);
+    assert.equal(segments[0].end?.getDate(), 23);
+    assert.equal(segments[1].start.getDate(), 26);
+    assert.equal(segments[1].end?.getDate(), 9);
+    assert.equal(segments[1].end?.getMonth(), 10);
+  });
+
+  it("keeps an open-ended surcharge visible in later months without inventing an end", () => {
+    const expo = { id: 662, title: "Лифт Экспо", accreditation: {
+      singleStorey: { base: "2026-10-31", fifty: "2026-11-01" },
+      suspension: { base: "2026-11-02", hundred: "2026-11-03" },
+    }, raw: {} } as ExpoItem;
+    const [stand, suspension] = accreditationDeadlineGroups(expo);
+    const standSegments = accreditationSegmentsForMonth(stand, 2026, 10);
+    assert.equal(standSegments[0].level, "fifty");
+    assert.equal(standSegments[0].start.getDate(), 1);
+    assert.equal(standSegments[0].end, undefined);
+    const suspensionSegments = accreditationSegmentsForMonth(suspension, 2026, 10);
+    assert.deepEqual(suspensionSegments.map((segment) => segment.level), ["base", "hundred"]);
+    assert.equal(suspensionSegments[1].start.getDate(), 3);
+  });
+
+  it("hides contradictory periods instead of showing the wrong rate", () => {
+    const expo = { id: 1, title: "Тест", accreditation: {
+      singleStorey: { base: "2026-10-15", fifty: "2026-10-14" },
+    }, raw: {} } as ExpoItem;
     const group = accreditationDeadlineGroups(expo)[0];
-    const dateKey = (date: Date) =>
-      `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-    assert.deepEqual(
-      accreditationSegmentsForMonth(group, 2026, 10).map((segment) => ({
-        level: segment.level,
-        start: dateKey(segment.start),
-        end: dateKey(segment.end),
-      })),
-      [
-        { level: "fifty", start: "2026-10-22", end: "2026-11-12" },
-        { level: "hundred", start: "2026-11-13", end: "2026-11-20" },
-      ],
-    );
+    assert.deepEqual(accreditationSegmentsForMonth(group, 2026, 9), []);
+    assert.match(accreditationGroupWarning(group) ?? "", /проверьте порядок дат/i);
+  });
+
+  it("preserves Bitrix calendar dates regardless of the viewer's time zone", () => {
+    const value = accreditationDate("2026-10-31T03:00:00+03:00")!;
+    assert.deepEqual([value.getFullYear(), value.getMonth(), value.getDate()], [2026, 9, 31]);
+    assert.equal(accreditationDate("2026-02-31"), undefined);
+  });
+
+  it("shows a January 0% deadline in December but not in November", () => {
+    const expo = { id: 1, title: "Тест", accreditation: {
+      singleStorey: { base: "2027-01-05" },
+    }, raw: {} } as ExpoItem;
+    const group = accreditationDeadlineGroups(expo)[0];
+    assert.deepEqual(accreditationSegmentsForMonth(group, 2026, 11).map((segment) => segment.level), ["base"]);
+    assert.deepEqual(accreditationSegmentsForMonth(group, 2026, 10), []);
   });
 });
