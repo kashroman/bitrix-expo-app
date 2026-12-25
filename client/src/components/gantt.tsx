@@ -1,5 +1,5 @@
 import { useMemo, useState, useEffect, useRef } from "react";
-import { AlertTriangle, ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
   PHASE_FILLS,
 } from "@/lib/config";
@@ -8,21 +8,8 @@ import {
   stageFallbackColor,
   stageTextColor,
 } from "@/lib/stage-colors";
-import { BuildScheduleDeal, ExpoItem } from "@/lib/expo-data";
-import {
-  AccreditationGroupKey,
-  AccreditationLevel,
-} from "@/lib/expo-accreditation-fields";
+import { CalendarDeal, ExpoItem } from "@/lib/expo-data";
 import { parseDate } from "@/lib/format";
-import {
-  accreditationDeadlineGroups,
-  accreditationDate,
-  accreditationSegmentsForMonth,
-  accreditationGroupWarning,
-  type AccreditationDeadlineGroup,
-  type AccreditationSegment,
-} from "@/lib/accreditation";
-export { accreditationDeadlineGroups, accreditationDeadlines, accreditationSegmentsForMonth } from "@/lib/accreditation";
 import { Button } from "@/components/ui/button";
 import {
   Select,
@@ -39,7 +26,7 @@ const DEAL_STACK_PAD_Y = 6;
 export { stageFallbackColor } from "@/lib/stage-colors";
 
 function dealColor(
-  deal: BuildScheduleDeal,
+  deal: CalendarDeal,
   stageTitles?: Map<string, string>,
   stageColors?: Map<string, string>,
 ): string {
@@ -53,7 +40,7 @@ function dealColor(
 }
 
 function dealStageLabel(
-  deal: BuildScheduleDeal,
+  deal: CalendarDeal,
   stageTitles?: Map<string, string>,
 ): string {
   if (stageTitles) {
@@ -67,7 +54,7 @@ function dealStageLabel(
 }
 
 function dealSummaryLine(
-  deal: BuildScheduleDeal,
+  deal: CalendarDeal,
   stageTitles?: Map<string, string>,
 ): string {
   const parts: string[] = [];
@@ -79,15 +66,15 @@ function dealSummaryLine(
   return parts.join(" · ");
 }
 
-export function dealBarLabel(deal: BuildScheduleDeal): string {
+export function dealBarLabel(deal: CalendarDeal): string {
   return deal.clientName || deal.title;
 }
 
 export function sortDealsByStage(
-  deals: BuildScheduleDeal[],
+  deals: CalendarDeal[],
   stageSorts?: Map<string, number>,
-): BuildScheduleDeal[] {
-  const sortOf = (deal: BuildScheduleDeal) =>
+): CalendarDeal[] {
+  const sortOf = (deal: CalendarDeal) =>
     stageSorts?.get(deal.stageId) ??
     stageSorts?.get(deal.stageTail) ??
     Number.MAX_SAFE_INTEGER;
@@ -109,9 +96,8 @@ export function dealRowHeight(count: number, base: number = DAY_HEIGHT_BASE): nu
   return Math.max(base, stack);
 }
 
-// Span the deal across the exhibition's full mount→dismantle interval (same
-// behaviour as the old BuildScheduleView: a deal occupies the whole row of
-// its expo, clipped to the visible month).
+// Span the deal across the exhibition's full mount→dismantle interval,
+// clipped to the visible month.
 export function expoOverallRange(
   expo: ExpoItem,
 ): { start: Date; end: Date } | undefined {
@@ -149,15 +135,6 @@ const MONTH_NAMES_RU = [
 const DAY_HEIGHT_BASE = 56;
 
 type Phase = { key: "mount" | "expo" | "dismantle"; start: Date; end: Date };
-function accreditationBarClass(level: AccreditationLevel): string {
-  return level === "base" ? "bg-emerald-400" : level === "fifty" ? "bg-amber-400" : "bg-red-400";
-}
-
-function accreditationTextClass(level: AccreditationLevel): string {
-  return level === "base" ? "text-emerald-800" : level === "fifty" ? "text-amber-800" : "text-red-800";
-}
-
-const ACCREDITATION_CONTOUR = "-1px 0 #fff, 0 1px #fff, 1px 0 #fff, 0 -1px #fff";
 
 function stripTime(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate());
@@ -208,13 +185,6 @@ function clipToMonth(
   return { startDay, endDay };
 }
 
-function clipAccreditationSegment(segment: AccreditationSegment, expo: ExpoItem, year: number, month: number) {
-  // An unspecified end is not a deadline. Limit its visual length to the
-  // exhibition's last day, so a line does not continue after the event.
-  const end = segment.end ?? accreditationDate(expo.expoEnd) ?? monthEndOf(year, month);
-  return end < segment.start ? undefined : clipToMonth({ start: segment.start, end }, year, month);
-}
-
 export type GanttJumpTarget = { id: number; monthKey: string; requestId: number };
 
 export function GanttTimeline({
@@ -230,7 +200,6 @@ export function GanttTimeline({
   stageColors,
   stageSorts,
   selectedStageIds,
-  showAccreditation,
   jumpTarget,
   onJumpComplete,
   highlightedExpoId,
@@ -241,13 +210,12 @@ export function GanttTimeline({
   initialMonth?: Date;
   onMonthChange?: (monthStart: Date) => void;
   emptyMessage?: string;
-  dealsByExpoId?: Map<number, BuildScheduleDeal[]>;
-  onSelectDeal?: (deal: BuildScheduleDeal) => void;
+  dealsByExpoId?: Map<number, CalendarDeal[]>;
+  onSelectDeal?: (deal: CalendarDeal) => void;
   stageTitles?: Map<string, string>;
   stageColors?: Map<string, string>;
   stageSorts?: Map<string, number>;
   selectedStageIds?: string[];
-  showAccreditation?: boolean;
   jumpTarget?: GanttJumpTarget;
   onJumpComplete?: (target: GanttJumpTarget) => void;
   highlightedExpoId?: number;
@@ -398,16 +366,7 @@ export function GanttTimeline({
                 dealsByExpoId?.get(Number(expo.id)) ?? [],
                 stageSorts,
               );
-              const allGroups = showAccreditation ? accreditationDeadlineGroups(expo) : [];
-              const accreditationGroups = allGroups.filter((group) =>
-                accreditationSegmentsForMonth(group, year, month).some((segment) => clipAccreditationSegment(segment, expo, year, month)),
-              );
-              const accreditationWarnings = allGroups.map(accreditationGroupWarning).filter((warning): warning is string => Boolean(warning));
-              const accreditationHeight = accreditationGroups.length ? 8 + accreditationGroups.length * 22 : 0;
-              const rowHeight = Math.max(
-                dealRowHeight(deals.length) + accreditationHeight,
-                DAY_HEIGHT_BASE + accreditationHeight,
-              );
+              const rowHeight = dealRowHeight(deals.length);
               return (
                 <ExpoRow
                   key={expo.id}
@@ -425,8 +384,6 @@ export function GanttTimeline({
                   stageTitles={stageTitles}
                   stageColors={stageColors}
                   renderRight={renderRight}
-                  accreditationGroups={accreditationGroups}
-                  accreditationWarnings={accreditationWarnings}
                   highlighted={highlightedExpoId === expo.id}
                   rowRef={(element) => {
                     if (element) rowRefs.current.set(expo.id, element);
@@ -463,8 +420,6 @@ function ExpoRow({
   stageTitles,
   stageColors,
   renderRight,
-  accreditationGroups,
-  accreditationWarnings,
   highlighted,
   rowRef,
 }: {
@@ -476,22 +431,18 @@ function ExpoRow({
   todayIndex: number;
   phases: Phase[];
   rowHeight: number;
-  deals?: BuildScheduleDeal[];
+  deals?: CalendarDeal[];
   onSelect: (expo: ExpoItem) => void;
-  onSelectDeal?: (deal: BuildScheduleDeal) => void;
+  onSelectDeal?: (deal: CalendarDeal) => void;
   stageTitles?: Map<string, string>;
   stageColors?: Map<string, string>;
   renderRight?: (expo: ExpoItem) => React.ReactNode;
-  accreditationGroups: AccreditationDeadlineGroup[];
-  accreditationWarnings: string[];
   highlighted?: boolean;
   rowRef?: React.Ref<HTMLButtonElement>;
 }) {
   const dealList = deals ?? [];
   const dealRange = dealList.length > 0 ? expoOverallRange(expo) : undefined;
   const dealClip = dealRange ? clipToMonth(dealRange, year, month) : undefined;
-  const deadlineRowsHeight = accreditationGroups.length ? 8 + accreditationGroups.length * 22 : 0;
-  const accreditationTop = Math.max(0, rowHeight - deadlineRowsHeight);
   return (
     <div
       className={`grid min-w-0 items-stretch border-b ${rowIndex % 2 === 1 ? "bg-muted/20" : ""}`}
@@ -511,11 +462,6 @@ function ExpoRow({
       >
         <div className="flex min-w-0 items-center gap-1 font-medium">
           <span className="truncate">{expo.title}</span>
-          {accreditationWarnings.length ? (
-            <span title={accreditationWarnings.join("; ")} aria-label={accreditationWarnings.join("; ")}>
-              <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-            </span>
-          ) : null}
         </div>
         <div className="truncate text-xs text-muted-foreground">
           {formatShortRange(expo.expoStart, expo.expoEnd)}
@@ -585,49 +531,6 @@ function ExpoRow({
           );
         })}
 
-        {accreditationGroups.flatMap((group, groupIndex) => {
-          const segments = accreditationSegmentsForMonth(group, year, month).filter((segment) => clipAccreditationSegment(segment, expo, year, month));
-          return segments.map((segment, segmentIndex) => {
-            const clip = clipAccreditationSegment(segment, expo, year, month);
-            if (!clip) return null;
-            const left = ((clip.startDay - 1) / totalDays) * 100;
-            const width = ((clip.endDay - clip.startDay + 1) / totalDays) * 100;
-            const top = accreditationTop + 4 + groupIndex * 22;
-            const showEndLabel = segment.level === "base" && segment.end &&
-              segment.end.getFullYear() === year && segment.end.getMonth() === month;
-            const tooltip = segment.level === "base"
-              ? `${group.label} · 0% до ${formatShort(segment.end!)}`
-              : `${group.label} · ${segment.label} с ${formatShort(segment.start)}${segment.end ? ` по ${formatShort(segment.end)}` : ` · дата окончания не указана${accreditationDate(expo.expoEnd) ? "; полоса показана до конца выставки" : ""}`}`;
-            return (
-              <button
-                type="button"
-                key={`accreditation-${segment.key}`}
-                className="absolute z-[5] flex h-[18px] min-w-[2px] items-center text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
-                style={{ left: `${left}%`, width: `${width}%`, top: `${top}px` }}
-                onClick={() => onSelect(expo)}
-                title={tooltip}
-                aria-label={tooltip}
-                data-testid={`gantt-accreditation-${expo.id}-${segment.key}`}
-              >
-                <span className={`pointer-events-none absolute inset-x-0 top-1/2 h-[5px] -translate-y-1/2 ${accreditationBarClass(segment.level)}`} />
-                {segmentIndex === 0 ? (
-                  <span className="pointer-events-none absolute left-1 top-1/2 -translate-y-1/2" style={{ filter: "drop-shadow(-1px 0 white) drop-shadow(1px 0 white) drop-shadow(0 1px white) drop-shadow(0 -1px white)" }}>
-                    <AccreditationIcon group={group.key} />
-                  </span>
-                ) : null}
-                {(segment.level !== "base" || showEndLabel) ? (
-                  <span
-                    className={`pointer-events-none absolute top-1/2 -translate-y-1/2 text-[11px] font-semibold leading-none ${accreditationTextClass(segment.level)} ${segment.level === "base" ? "right-1" : segmentIndex === 0 ? "left-7" : "left-1"}`}
-                    style={{ textShadow: ACCREDITATION_CONTOUR }}
-                  >
-                    {segment.label}
-                  </span>
-                ) : null}
-              </button>
-            );
-          });
-        })}
-
         <button
           type="button"
           onClick={() => onSelect(expo)}
@@ -675,30 +578,6 @@ function ExpoRow({
           : null}
       </div>
     </div>
-  );
-}
-
-function AccreditationIcon({ group }: { group: AccreditationGroupKey }) {
-  if (group === "singleStorey" || group === "doubleStorey") {
-    return (
-      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[13px] font-semibold text-foreground">
-        {group === "singleStorey" ? "1" : "2"}
-      </span>
-    );
-  }
-  if (group === "outdoor") {
-    return (
-      <svg className="h-4 w-4 shrink-0 text-amber-600" viewBox="0 0 20 20" aria-hidden="true">
-        <path d="M3 13.5h14M6 13.5a4 4 0 0 1 8 0" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        <circle cx="10" cy="8" r="2.4" fill="currentColor" opacity=".85" />
-        <path d="M10 3.5v1M5.8 5.3l.7.7M14.2 5.3l-.7.7M4.2 9h1M14.8 9h1" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-      </svg>
-    );
-  }
-  return (
-    <svg className="h-5 w-6 shrink-0 text-slate-600" viewBox="0 0 26 22" aria-hidden="true">
-      <path d="M3 2h2m4 0h2m4 0h2m4 0h2M4 2v8m6-8v8m6-8v8m6-8v8M4 10l4 7h12l-4-7H4" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
   );
 }
 

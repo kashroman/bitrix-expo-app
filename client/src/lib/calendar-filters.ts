@@ -1,6 +1,6 @@
 import type {
-  BuildScheduleDeal,
-  BuildScheduleResult,
+  CalendarDeal,
+  CalendarDealsResult,
   StatusRef,
 } from "@/lib/expo-data";
 
@@ -196,15 +196,15 @@ export function lostStageIdsForThreshold(
 }
 
 export function filterDealsByManagers(
-  result: BuildScheduleResult | undefined,
+  result: CalendarDealsResult | undefined,
   managerIds: string[],
-): BuildScheduleResult | undefined {
+): CalendarDealsResult | undefined {
   if (!result || managerIds.length === 0) return result;
   const allowed = new Set(managerIds.map(String));
   const deals = result.deals.filter((deal) =>
     allowed.has(String(deal.assignedById ?? "")),
   );
-  const byExpoId = new Map<number, BuildScheduleDeal[]>();
+  const byExpoId = new Map<number, CalendarDeal[]>();
   result.byExpoId.forEach((_rows, expoId) => byExpoId.set(expoId, []));
   deals.forEach((deal) => {
     deal.expoIds.forEach((expoId) => {

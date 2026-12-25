@@ -12,15 +12,14 @@ import { Shell, PageTitle, Empty, LoadingRows } from "./shell";
 import { GanttTimeline, type GanttJumpTarget } from "@/components/gantt";
 import { ExpoSearch } from "@/components/expo-search";
 import { CalendarView } from "@/components/calendar-view";
-import { BuildScheduleView } from "@/components/build-schedule";
 import {
   buildExpoAggregate,
-  BuildScheduleDeal,
-  BuildScheduleResult,
+  CalendarDeal,
+  CalendarDealsResult,
   ExpoAggregate,
   ExpoItem,
   expoSearchMonth,
-  fetchBuildScheduleDeals,
+  fetchCalendarDeals,
   fetchBitrixUserNames,
   fetchDealsForStageProbe,
   fetchExpoList,
@@ -28,7 +27,6 @@ import {
   fetchDealStages,
   fetchDealStagesDetailed,
   fetchMonthlyDealsByRecentScan,
-  filterExposWithBuildScheduleDeals,
   isFoundAggregate,
   probeDealById,
   statusColorMap,
@@ -77,10 +75,8 @@ import {
 } from "@/lib/expo-fields";
 import { stageDisplayColor } from "@/lib/stage-colors";
 
-// `calendar` and `list` are kept in the type for backward compatibility with
-// internal code, but the UI only exposes `gantt` (rebranded as «Календарь
-// выставок») and `build-schedule` («График застройки»).
-type ViewMode = "gantt" | "calendar" | "list" | "build-schedule";
+// Alternative sales views remain internal; the visible interface uses Gantt.
+type ViewMode = "gantt" | "calendar" | "list";
 type PeriodMode = "all" | "current" | "future" | "past" | "year";
 
 // Recent-deal-scan tuning. The Gantt renders exhibitions first (a
@@ -97,10 +93,7 @@ const RECENT_SCAN_FAST_DEADLINE_MS = 15_000;
 const RECENT_SCAN_WIDE_DEADLINE_MS = 35_000;
 
 export default function CalendarPage({ embedded = false }: { embedded?: boolean } = {}) {
-  // The "build-schedule" tab is now hidden — deals are rendered as colored
-  // bars inside the "Календарь выставок" Gantt. The constant is widened to
-  // ViewMode so historical view-mode-driven branches still type-check and
-  // can be re-enabled later without a deeper refactor.
+  // Deals are rendered as colored bars in the sales calendar.
   const view = "gantt" as ViewMode;
   // Keep the exhibition list scoped to the visible calendar month.
   const period: PeriodMode = "all";
@@ -137,7 +130,7 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
   // single source of truth for what's drawn in the timeline.
   const isBitrix = isInsideBitrix();
   const activeMonthKey = monthKeyOf(activeMonth);
-  const usesMonthScopedExpos = view === "gantt" || view === "build-schedule";
+  const usesMonthScopedExpos = view === "gantt";
 
   const monthExpos = useQuery<MonthExpoLoadResult>({
     queryKey: ["expo-list-month", activeMonthKey],
@@ -189,8 +182,6 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     Boolean(monthExpos.data);
   const ganttIsFetchingNewMonth =
     view === "gantt" && monthIsFetchingNewMonth;
-  const buildScheduleIsFetchingNewMonth =
-    view === "build-schedule" && monthIsFetchingNewMonth;
   const activeIsError = usesMonthScopedExpos
     ? monthExpos.isError ||
       (monthDataIsForActiveMonth &&
@@ -288,20 +279,20 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     stageDefaultsResolved,
   ]);
 
-  // --- Deal-bar overlay (formerly «График застройки») ---
+  // --- Deal-bar overlay ---
   // Fetch deal details (id/title/client/manager/budget/stage) for the
   // exhibitions visible in the current month, using the @<dealField>
   // chunked IN-filter so the number of REST calls stays bounded by
   // ceil(N/30). Stage filter is now driven by the in-page stage picker —
   // when the user clears it, the query is disabled and the calendar shows
   // the bare phase grid.
-  const buildScheduleExpoIds = useMemo(
+  const calendarExpoIds = useMemo(
     () => activeExpos.map((e) => Number(e.id)),
     [activeExpos],
   );
-  const buildScheduleKey = useMemo(
-    () => buildScheduleExpoIds.slice().sort((a, b) => a - b),
-    [buildScheduleExpoIds],
+  const calendarExpoKey = useMemo(
+    () => calendarExpoIds.slice().sort((a, b) => a - b),
+    [calendarExpoIds],
   );
   const sortedStageKey = useMemo(
     () =>
@@ -313,20 +304,20 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
       ).sort(),
     [includeLost, lostStageIds, selectedStageIds],
   );
-  const buildScheduleQuery = useQuery<BuildScheduleResult>({
+  const calendarDealsQuery = useQuery<CalendarDealsResult>({
     queryKey: [
-      "build-schedule-deals-month",
+      "calendar-deals-month",
       activeMonthKey,
-      buildScheduleKey,
+      calendarExpoKey,
       sortedStageKey,
     ],
     queryFn: () =>
-      fetchBuildScheduleDeals(buildScheduleKey, {
+      fetchCalendarDeals(calendarExpoKey, {
         stageIds: sortedStageKey,
       }),
     enabled:
       isBitrix &&
-      buildScheduleKey.length > 0 &&
+      calendarExpoKey.length > 0 &&
       sortedStageKey.length > 0,
     staleTime: 5 * 60_000,
     refetchOnWindowFocus: false,
@@ -336,12 +327,12 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     () =>
       Array.from(
         new Set(
-          (buildScheduleQuery.data?.deals ?? [])
+          (calendarDealsQuery.data?.deals ?? [])
             .map((deal) => String(deal.assignedById ?? "").trim())
             .filter(Boolean),
         ),
       ).sort(),
-    [buildScheduleQuery.data?.deals],
+    [calendarDealsQuery.data?.deals],
   );
   const managerNamesQuery = useQuery({
     queryKey: ["bitrix-user-names", managerIds],
@@ -364,7 +355,7 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     selectedManagerIds.length === 1 && selectedManagerIds[0] === currentUserId;
   const availableManagers = useMemo(() => {
     const managers = new Map<string, string>();
-    buildScheduleQuery.data?.deals.forEach((deal) => {
+    calendarDealsQuery.data?.deals.forEach((deal) => {
       if (!deal.assignedById) return;
       const id = String(deal.assignedById);
       const resolved = managerNamesQuery.data?.get(id);
@@ -377,26 +368,26 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     return Array.from(managers, ([id, name]) => ({ id, name })).sort((a, b) =>
       a.name.localeCompare(b.name, "ru-RU"),
     );
-  }, [buildScheduleQuery.data?.deals, managerNamesQuery.data]);
-  const filteredBuildSchedule = useMemo(
-    () => filterDealsByManagers(buildScheduleQuery.data, selectedManagerIds),
-    [buildScheduleQuery.data, selectedManagerIds],
+  }, [calendarDealsQuery.data?.deals, managerNamesQuery.data]);
+  const filteredCalendarDeals = useMemo(
+    () => filterDealsByManagers(calendarDealsQuery.data, selectedManagerIds),
+    [calendarDealsQuery.data, selectedManagerIds],
   );
   const visibleExpos = useMemo(() => {
     if (!onlyWithDeals) return ganttCandidates;
-    const byExpoId = filteredBuildSchedule?.byExpoId;
+    const byExpoId = filteredCalendarDeals?.byExpoId;
     if (!byExpoId) return [];
     return ganttCandidates.filter((expo) => (byExpoId.get(Number(expo.id)) ?? []).length > 0);
-  }, [ganttCandidates, filteredBuildSchedule?.byExpoId, onlyWithDeals]);
+  }, [ganttCandidates, filteredCalendarDeals?.byExpoId, onlyWithDeals]);
 
   // Searching by exhibition name should not re-fetch every counter while
   // the user types. Only the deal-only toggle changes the counter scope.
   const counterExpoIds = useMemo(() => {
     if (!onlyWithDeals) return activeExpos.map((expo) => expo.id);
-    const byExpoId = filteredBuildSchedule?.byExpoId;
+    const byExpoId = filteredCalendarDeals?.byExpoId;
     if (!byExpoId) return [];
     return activeExpos.filter((expo) => (byExpoId.get(Number(expo.id)) ?? []).length > 0).map((expo) => expo.id);
-  }, [activeExpos, filteredBuildSchedule?.byExpoId, onlyWithDeals]);
+  }, [activeExpos, filteredCalendarDeals?.byExpoId, onlyWithDeals]);
   const bulkCounts = useBulkExpoCounts(counterExpoIds, {
     enabled: isBitrix && counterExpoIds.length > 0,
   });
@@ -539,8 +530,7 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
             onClick={() => {
               queryClient.invalidateQueries({ queryKey: ["expo-list"] });
               queryClient.invalidateQueries({ queryKey: ["expo-list-month"] });
-              queryClient.invalidateQueries({ queryKey: ["build-schedule-deals"] });
-              queryClient.invalidateQueries({ queryKey: ["build-schedule-deals-month"] });
+              queryClient.invalidateQueries({ queryKey: ["calendar-deals-month"] });
               queryClient.invalidateQueries({ queryKey: ["expo-counts-bulk"] });
               queryClient.invalidateQueries({ queryKey: ["deal-stages-detailed"] });
               queryClient.invalidateQueries({ queryKey: ["bitrix-user-names"] });
@@ -584,15 +574,15 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
               onMonthChange={setActiveMonth}
               isFetchingNewMonth={ganttIsFetchingNewMonth}
               counts={bulkCounts}
-              dealsByExpoId={filteredBuildSchedule?.byExpoId}
-              dealsLoading={buildScheduleQuery.isFetching && sortedStageKey.length > 0}
+              dealsByExpoId={filteredCalendarDeals?.byExpoId}
+              dealsLoading={calendarDealsQuery.isFetching && sortedStageKey.length > 0}
               dealsError={
-                buildScheduleQuery.isError
-                  ? (buildScheduleQuery.error as Error | undefined)?.message ??
+                calendarDealsQuery.isError
+                  ? (calendarDealsQuery.error as Error | undefined)?.message ??
                     "неизвестная ошибка"
                   : undefined
               }
-              dealsDiagnostics={buildScheduleQuery.data?.diagnostics}
+              dealsDiagnostics={calendarDealsQuery.data?.diagnostics}
               selectedStageIds={displayStageIds}
               stageTitles={stageTitles}
               stageColors={stageColors}
@@ -604,7 +594,7 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
                 visibleExpos.length === 0
                   ? ganttIsFetchingNewMonth
                     ? "Загрузка выставок за выбранный месяц…"
-                    : onlyWithDeals && buildScheduleQuery.isFetching
+                    : onlyWithDeals && calendarDealsQuery.isFetching
                       ? "Загрузка сделок по выставкам…"
                       : onlyWithDeals && sortedStageKey.length === 0
                         ? "Выберите стадии сделок или снимите фильтр «Только выставки со сделками»."
@@ -710,10 +700,10 @@ function GanttView({
   emptyMessage?: string;
   isFetchingNewMonth?: boolean;
   counts: BulkCountsState;
-  dealsByExpoId?: Map<number, BuildScheduleDeal[]>;
+  dealsByExpoId?: Map<number, CalendarDeal[]>;
   dealsLoading?: boolean;
   dealsError?: string;
-  dealsDiagnostics?: import("@/lib/expo-data").BuildScheduleDiagnostics;
+  dealsDiagnostics?: import("@/lib/expo-data").CalendarDealsDiagnostics;
   selectedStageIds: string[];
   stageTitles?: Map<string, string>;
   stageColors?: Map<string, string>;
@@ -1019,93 +1009,6 @@ function ManagerPicker({
         </div>
       </PopoverContent>
     </Popover>
-  );
-}
-
-function BuildScheduleSection({
-  expos,
-  activeMonth,
-  onMonthChange,
-  isFetchingExpos,
-  dealsQuery,
-}: {
-  expos: ExpoItem[];
-  activeMonth: Date;
-  onMonthChange: (d: Date) => void;
-  isFetchingExpos: boolean;
-  dealsQuery: ReturnType<typeof useQuery<BuildScheduleResult>>;
-}) {
-  const dealsByExpoId = dealsQuery.data?.byExpoId;
-  const overlapping = useMemo(
-    () => exposOverlappingMonth(expos, activeMonth),
-    [expos, activeMonth],
-  );
-  const withDeals = useMemo(
-    () => filterExposWithBuildScheduleDeals(overlapping, dealsByExpoId),
-    [overlapping, dealsByExpoId],
-  );
-  const isFetchingDeals = dealsQuery.isFetching;
-  const diag = dealsQuery.data?.diagnostics;
-  return (
-    <div className="space-y-2">
-      {isFetchingExpos ? (
-        <div
-          className="flex items-center gap-2 rounded-md border border-blue-200 bg-blue-50 p-2 text-xs text-blue-800"
-          data-testid="build-schedule-month-fetching-banner"
-        >
-          <RefreshCw className="h-3.5 w-3.5 animate-spin" />
-          <span>Загрузка выставок за выбранный месяц…</span>
-        </div>
-      ) : null}
-      {isFetchingDeals && expos.length > 0 ? (
-        <div
-          className="flex items-center gap-2 rounded-md border border-blue-200 bg-blue-50 p-2 text-xs text-blue-800"
-          data-testid="build-schedule-deals-fetching-banner"
-        >
-          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          <span>Загрузка сделок на стадиях графика застройки…</span>
-        </div>
-      ) : null}
-      {dealsQuery.isError ? (
-        <div
-          className="rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-800"
-          data-testid="build-schedule-error"
-        >
-          Не удалось загрузить сделки:{" "}
-          {(dealsQuery.error as Error | undefined)?.message ?? "неизвестная ошибка"}
-        </div>
-      ) : null}
-      <BuildScheduleView
-        expos={withDeals}
-        dealsByExpoId={dealsByExpoId}
-        initialMonth={activeMonth}
-        onMonthChange={onMonthChange}
-        onSelectExpo={(expo) => navigateToEvent(expo.id)}
-        onSelectDeal={(deal) =>
-          openBitrixPath(`/crm/deal/details/${deal.id}/`)
-        }
-        emptyMessage={
-          expos.length === 0
-            ? "Ни одна выставка не попадает в выбранный месяц."
-            : isFetchingDeals
-              ? "Загрузка сделок…"
-              : "Нет выставок со сделками на стадиях графика застройки в этом месяце."
-        }
-      />
-      {diag ? (
-        <div
-          className="text-[11px] text-muted-foreground"
-          data-testid="build-schedule-diagnostics"
-        >
-          Запросов: {diag.dealRequests} · строк загружено:{" "}
-          {diag.dealRowsLoaded} · сделок в графике: {diag.dealRowsKept}
-          {diag.dealFailures.length > 0
-            ? ` · ошибок: ${diag.dealFailures.length}`
-            : ""}
-          {" · "}за {diag.durationMs} мс
-        </div>
-      ) : null}
-    </div>
   );
 }
 

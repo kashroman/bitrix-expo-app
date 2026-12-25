@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { buildExpoAggregate, fetchBuildScheduleDeals } from "../../client/src/lib/expo-data.ts";
+import { buildExpoAggregate, fetchCalendarDeals, fetchExpoOutcome } from "../../client/src/lib/expo-data.ts";
 import { fetchLinkedEntities, linkedOutcomeIncomplete } from "../../client/src/lib/expo-link.ts";
 
 const field = "UF_CRM_6989BC521C964";
@@ -48,10 +48,22 @@ function installSdk(options: { failCompanies?: boolean; truncateBatch?: boolean;
 }
 
 describe("sales calendar deal loading", () => {
+  it("does not substitute fixed stages when the selection is empty", async () => {
+    const requests = installSdk();
+    try {
+      const result = await fetchCalendarDeals([1, 2], { stageIds: [] });
+      assert.deepEqual(requests, []);
+      assert.deepEqual(result.deals, []);
+      assert.deepEqual(result.diagnostics.stageIds, []);
+    } finally {
+      delete (globalThis as any).window;
+    }
+  });
+
   it("splits ambiguous batches and keeps a shared deal on both exhibitions", async () => {
     const requests = installSdk();
     try {
-      const result = await fetchBuildScheduleDeals([1, 2], { stageIds: ["8", "9"], chunkSize: 2, concurrency: 1 });
+      const result = await fetchCalendarDeals([1, 2], { stageIds: ["8", "9"], chunkSize: 2, concurrency: 1 });
       assert.deepEqual(requests, [[1, 2], [1], [2]]);
       assert.deepEqual(result.byExpoId.get(1)?.map((deal) => deal.id).sort(), [10, 20]);
       assert.deepEqual(result.byExpoId.get(2)?.map((deal) => deal.id).sort(), [20, 30]);
@@ -66,7 +78,7 @@ describe("sales calendar deal loading", () => {
   it("keeps responsible names when a separate client-name request fails", async () => {
     installSdk({ failCompanies: true });
     try {
-      const result = await fetchBuildScheduleDeals([1, 2], { stageIds: ["8", "9"], chunkSize: 2, concurrency: 1 });
+      const result = await fetchCalendarDeals([1, 2], { stageIds: ["8", "9"], chunkSize: 2, concurrency: 1 });
       assert.equal(result.deals.find((deal) => deal.id === 10)?.manager, "Иванова Мария");
       assert.equal(result.deals.find((deal) => deal.id === 10)?.clientName, undefined);
       assert.equal(result.diagnostics.dealFailures.length, 0);
@@ -79,7 +91,7 @@ describe("sales calendar deal loading", () => {
   it("retries a truncated batch without duplicating its partial results", async () => {
     const requests = installSdk({ truncateBatch: true, includeLinks: true });
     try {
-      const result = await fetchBuildScheduleDeals([1, 2], { stageIds: ["8", "9"], chunkSize: 2, concurrency: 1 });
+      const result = await fetchCalendarDeals([1, 2], { stageIds: ["8", "9"], chunkSize: 2, concurrency: 1 });
       assert.deepEqual(requests, [[1, 2], [1], [2]]);
       assert.deepEqual(result.byExpoId.get(1)?.map((deal) => deal.id).sort(), [10, 20]);
       assert.deepEqual(result.byExpoId.get(2)?.map((deal) => deal.id).sort(), [20, 30]);
@@ -91,6 +103,30 @@ describe("sales calendar deal loading", () => {
 });
 
 describe("exhibition detail reliability", () => {
+  it("loads an exhibition without a separate accreditation-field lookup", async () => {
+    const methods: string[] = [];
+    (globalThis as any).window = {
+      BX24: {
+        callMethod(method: string, _params: any, callback: (result: any) => void) {
+          methods.push(method);
+          if (method !== "crm.item.get") throw new Error(`Unexpected method ${method}`);
+          callback({
+            data: () => ({ item: { id: 1, title: "Выставка" } }),
+            error: () => null,
+            error_description: () => null,
+          });
+        },
+      },
+    };
+    try {
+      const result = await fetchExpoOutcome(1);
+      assert.equal(result.status, "found");
+      assert.deepEqual(methods, ["crm.item.get"]);
+    } finally {
+      delete (globalThis as any).window;
+    }
+  });
+
   it("reports a failed lead request instead of treating it as zero leads", async () => {
     (globalThis as any).window = {
       BX24: {

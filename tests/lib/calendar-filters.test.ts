@@ -9,7 +9,7 @@ import {
   writeCalendarFilters,
 } from "../../client/src/lib/calendar-filters.ts";
 import type {
-  BuildScheduleResult,
+  CalendarDealsResult,
   StatusRef,
 } from "../../client/src/lib/expo-data.ts";
 
@@ -92,7 +92,7 @@ describe("default deal stages", () => {
 
 describe("manager filtering", () => {
   it("filters deals and rebuilds expo buckets", () => {
-    const result: BuildScheduleResult = {
+    const result: CalendarDealsResult = {
       deals: [
         { id: 1, expoIds: [100], title: "A", stageId: "BUILD", stageTail: "BUILD", assignedById: "7", raw: {} },
         { id: 2, expoIds: [100, 200], title: "B", stageId: "WON", stageTail: "WON", assignedById: "9", raw: {} },

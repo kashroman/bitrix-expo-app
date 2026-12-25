@@ -1,6 +1,5 @@
 import { callBx, CrmItem, listAllBx, listAllBxDetailed } from "./bitrix";
 import {
-  BUILD_SCHEDULE_STAGE_IDS,
   DEAL_GROUP_LABELS,
   DEAL_STATUS_ORDER,
   DealGroupKey,
@@ -18,7 +17,6 @@ import {
   groupForDeal,
   groupForLead,
   leadExpoFieldCode,
-  matchBuildScheduleStage,
   matchDealStatus,
 } from "./config";
 import {
@@ -27,20 +25,7 @@ import {
   getExpoFieldDiscovery,
   getExpoFieldsSync,
 } from "./expo-fields";
-import {
-  ACCREDITATION_GROUPS,
-  accreditationSelectCodes,
-  getAccreditationFieldMap,
-  getAccreditationFieldMapSync,
-} from "./expo-accreditation-fields";
-import { accreditationDate, expoHasAccreditationPeriodInMonth } from "./accreditation";
 import { parseDate } from "./format";
-
-export type AccreditationDeadlines = {
-  base?: string;
-  fifty?: string;
-  hundred?: string;
-};
 import { fetchLinkedEntities, linkedOutcomeIncomplete, LinkFieldChoice } from "./expo-link";
 
 export type ExpoItem = {
@@ -58,12 +43,6 @@ export type ExpoItem = {
   expoEnd?: string;
   dismantleStart?: string;
   dismantleEnd?: string;
-  accreditation?: {
-    singleStorey?: AccreditationDeadlines;
-    doubleStorey?: AccreditationDeadlines;
-    outdoor?: AccreditationDeadlines;
-    suspension?: AccreditationDeadlines;
-  };
   raw: CrmItem;
 };
 
@@ -257,30 +236,6 @@ export function normalizeExpo(item: CrmItem): ExpoItem {
     EXPO_DATE_FIELDS_ORIGINAL.dismantleEnd,
   );
   const responsible = pick(item, "assignedById", "ASSIGNED_BY_ID");
-  const accreditationFields = getAccreditationFieldMapSync();
-  const accreditation = {
-    singleStorey: {
-      base: normalizeDateValue(pick(item, accreditationFields.singleStoreyBase), false),
-      fifty: normalizeDateValue(pick(item, accreditationFields.singleStorey50), false),
-      hundred: normalizeDateValue(pick(item, accreditationFields.singleStorey100), false),
-    },
-    doubleStorey: {
-      base: normalizeDateValue(pick(item, accreditationFields.doubleStoreyBase), false),
-      fifty: normalizeDateValue(pick(item, accreditationFields.doubleStorey50), false),
-      hundred: normalizeDateValue(pick(item, accreditationFields.doubleStorey100), false),
-    },
-    outdoor: {
-      base: normalizeDateValue(pick(item, accreditationFields.outdoorBase), false),
-      fifty: normalizeDateValue(pick(item, accreditationFields.outdoor50), false),
-      hundred: normalizeDateValue(pick(item, accreditationFields.outdoor100), false),
-    },
-    suspension: {
-      base: normalizeDateValue(pick(item, accreditationFields.suspensionBase), false),
-      fifty: normalizeDateValue(pick(item, accreditationFields.suspension50), false),
-      hundred: normalizeDateValue(pick(item, accreditationFields.suspension100), false),
-    },
-  };
-
   return {
     id,
     title,
@@ -296,13 +251,11 @@ export function normalizeExpo(item: CrmItem): ExpoItem {
     expoEnd: normalizeDateValue(expoEndRaw, false),
     dismantleStart: normalizeDateValue(dismantleStartRaw, true),
     dismantleEnd: normalizeDateValue(dismantleEndRaw, false),
-    accreditation,
     raw: item,
   };
 }
 
 export async function fetchExpoList(): Promise<ExpoItem[]> {
-  await getAccreditationFieldMap().catch(() => undefined);
   const items = await listAllBx<CrmItem>("crm.item.list", {
     entityTypeId: EXPO_ENTITY_TYPE_ID,
     select: ["*", "ufCrm*"],
@@ -415,7 +368,7 @@ export function monthBoundsIso(activeMonth: Date): {
 // Tight select list — we only need the id/title/date fields and responsible
 // assignee for filtering / display. Built dynamically so any newly-discovered
 // montage/dismantle fields are included once detection completes.
-function buildMonthExpoSelect(includeAccreditation = false): string[] {
+function buildMonthExpoSelect(): string[] {
   // Always include all six pinned date codes so server-side returns the
   // mount/dismantle phases even before runtime field discovery completes.
   // Dynamic codes from expoDateSelectCodes() may add discovered duplicates
@@ -434,9 +387,8 @@ function buildMonthExpoSelect(includeAccreditation = false): string[] {
     EXPO_DATE_FIELDS.dismantleEnd,
   ];
   const dynamic = expoDateSelectCodes();
-  const accreditation = includeAccreditation ? accreditationSelectCodes() : [];
   const merged = new Set<string>(
-    [...base, ...dynamic, ...accreditation].filter((s): s is string => Boolean(s)),
+    [...base, ...dynamic].filter((s): s is string => Boolean(s)),
   );
   return Array.from(merged);
 }
@@ -860,200 +812,13 @@ export async function fetchExposByMonth(
   };
 }
 
-export function expoHasAccreditationData(expo: ExpoItem): boolean {
-  return Object.values(expo.accreditation ?? {}).some((group) =>
-    Object.values(group ?? {}).some(Boolean),
-  );
-}
-
-export function expoHasAccreditationDeadlineInMonth(expo: ExpoItem, activeMonth: Date): boolean {
-  const start = new Date(activeMonth.getFullYear(), activeMonth.getMonth(), 1).getTime();
-  const end = new Date(activeMonth.getFullYear(), activeMonth.getMonth() + 1, 0, 23, 59, 59, 999).getTime();
-  return Object.values(expo.accreditation ?? {}).some((group) =>
-    Object.values(group ?? {}).some((raw) => {
-      if (!raw) return false;
-      const date = accreditationDate(raw)?.getTime();
-      return date !== undefined && date >= start && date <= end;
-    }),
-  );
-}
-
-export type AccreditationMonthLoadResult = { items: ExpoItem[]; incomplete: boolean };
-
-export async function fetchExposWithAccreditationDeadlinesByMonth(
-  activeMonth: Date,
-): Promise<AccreditationMonthLoadResult> {
-  const { monthStartIso, monthEndIso } = monthBoundsIso(activeMonth);
-  const fieldMap = await getAccreditationFieldMap();
-  const nextMonthEnd = monthBoundsIso(new Date(activeMonth.getFullYear(), activeMonth.getMonth() + 1, 1)).monthEndIso;
-  const filters = ACCREDITATION_GROUPS.flatMap((group) => {
-    const base = fieldMap[group.fields.base];
-    const fifty = fieldMap[group.fields.fifty];
-    const hundred = fieldMap[group.fields.hundred];
-    const futureExhibition = { [`>=${EXPO_DATE_FIELDS.eventStart}`]: monthStartIso };
-    return [
-      ...(base ? [{ ...futureExhibition, [`>=${base}`]: monthStartIso, [`<=${base}`]: nextMonthEnd }] : []),
-      ...(fifty ? [{ ...futureExhibition, [`<=${fifty}`]: monthEndIso }] : []),
-      ...(hundred ? [{ ...futureExhibition, [`<=${hundred}`]: monthEndIso }] : []),
-    ];
-  });
-  if (!filters.length) return { items: [], incomplete: true };
-  const select = buildMonthExpoSelect(true);
-  const byId = new Map<number, ExpoItem>();
-  let incomplete = filters.length < 12;
-  // Keep the burst small: Bitrix may reject too many simultaneous REST calls.
-  for (let offset = 0; offset < filters.length; offset += 3) {
-    const responses = await Promise.allSettled(filters.slice(offset, offset + 3).map((filter) =>
-      listAllBxDetailed<CrmItem>(
-        "crm.item.list",
-        { entityTypeId: EXPO_ENTITY_TYPE_ID, filter, select, order: { id: "DESC" }, start: 0 },
-        { timeoutMs: MONTH_EXPO_REQUEST_TIMEOUT_MS, maxPages: 10, deadlineMs: MONTH_EXPO_REQUEST_TIMEOUT_MS * 2 },
-      ),
-    ));
-    for (const response of responses) {
-      if (response.status !== "fulfilled") {
-        incomplete = true;
-        continue;
-      }
-      if (response.value.truncated || response.value.deadlineReached) incomplete = true;
-      for (const row of response.value.rows) {
-        const expo = normalizeExpo(row);
-        if (expo.id > 0 && (expoHasAccreditationPeriodInMonth(expo, activeMonth) || expoHasAccreditationDeadlineInMonth(expo, activeMonth))) {
-          byId.set(expo.id, expo);
-        }
-      }
-    }
-  }
-  return { items: Array.from(byId.values()).sort(compareMergedExpos), incomplete };
-}
-
-// --- Year-scoped exhibition loader -----------------------------------------
-//
-// Same overlap rule as the month loader, but the bounds span Jan 1 — Dec 31
-// of the requested year. Used by the Build Schedule year view so a single
-// load returns every exhibition whose phases touch the year.
-export function yearBoundsIso(year: number): {
-  yearStart: Date;
-  yearEnd: Date;
-  yearStartIso: string;
-  yearEndIso: string;
-  yearKey: string;
-} {
-  const yearStart = new Date(year, 0, 1, 0, 0, 0, 0);
-  const yearEnd = new Date(year, 11, 31, 23, 59, 59, 999);
-  return {
-    yearStart,
-    yearEnd,
-    yearStartIso: yearStart.toISOString(),
-    yearEndIso: yearEnd.toISOString(),
-    yearKey: String(year),
-  };
-}
-
-export type YearExpoLoadResult = {
-  items: ExpoItem[];
-  diagnostics: {
-    yearKey: string;
-    pagesLoaded: number;
-    itemCount: number;
-    durationMs: number;
-    error?: string;
-    timedOut?: boolean;
-    eventStrategyCount: number;
-    fullPeriodStrategyCount: number;
-    duplicateCount: number;
-  };
-};
-
-export async function fetchExposByYear(year: number): Promise<YearExpoLoadResult> {
-  const { yearStartIso, yearEndIso, yearKey } = yearBoundsIso(year);
-  try {
-    await getExpoFieldDiscovery();
-  } catch {}
-  const eventStart = EXPO_DATE_FIELDS.eventStart;
-  const eventEnd = EXPO_DATE_FIELDS.eventEnd;
-  const fields = getExpoFieldsSync();
-  const mountStartCode = EXPO_DATE_FIELDS.mountStart ?? fields.mountStart?.code;
-  const dismantleEndCode =
-    EXPO_DATE_FIELDS.dismantleEnd ?? fields.dismantleEnd?.code;
-
-  const eventFilter: Record<string, unknown> = {
-    [`<=${eventStart}`]: yearEndIso,
-    [`>=${eventEnd}`]: yearStartIso,
-  };
-  const fullPeriodFilter: Record<string, unknown> | undefined =
-    mountStartCode && dismantleEndCode
-      ? {
-          [`<=${mountStartCode}`]: yearEndIso,
-          [`>=${dismantleEndCode}`]: yearStartIso,
-        }
-      : undefined;
-
-  const start = Date.now();
-  const [eventRes, fullRes] = await Promise.all([
-    tryMonthFilter(eventFilter, "month-filter-event-dates"),
-    fullPeriodFilter
-      ? tryMonthFilter(fullPeriodFilter, "month-filter-full-period")
-      : Promise.resolve(null),
-  ]);
-
-  const seen = new Map<number, ExpoItem>();
-  let duplicateCount = 0;
-  const eventNormalized = eventRes.ok ? eventRes.items.map(normalizeExpo) : [];
-  const fullNormalized = fullRes && fullRes.ok ? fullRes.items.map(normalizeExpo) : [];
-  for (const expo of eventNormalized) {
-    if (!Number.isFinite(expo.id) || expo.id <= 0) continue;
-    seen.set(expo.id, expo);
-  }
-  for (const expo of fullNormalized) {
-    if (!Number.isFinite(expo.id) || expo.id <= 0) continue;
-    if (seen.has(expo.id)) {
-      duplicateCount += 1;
-      continue;
-    }
-    seen.set(expo.id, expo);
-  }
-  const merged = Array.from(seen.values()).sort(compareMergedExpos);
-  const pagesLoaded =
-    (eventRes.ok ? eventRes.pagesLoaded : 0) +
-    (fullRes && fullRes.ok ? fullRes.pagesLoaded : 0);
-
-  const errParts: string[] = [];
-  if (!eventRes.ok && eventRes.error) errParts.push(`event: ${eventRes.error}`);
-  if (fullRes && !fullRes.ok && fullRes.error)
-    errParts.push(`full-period: ${fullRes.error}`);
-
-  return {
-    items: merged,
-    diagnostics: {
-      yearKey,
-      pagesLoaded,
-      itemCount: merged.length,
-      durationMs: Date.now() - start,
-      error: errParts.length ? errParts.join(" · ") : undefined,
-      timedOut: Boolean(eventRes.timedOut || fullRes?.timedOut) || undefined,
-      eventStrategyCount: eventNormalized.length,
-      fullPeriodStrategyCount: fullNormalized.length,
-      duplicateCount,
-    },
-  };
-}
-
 export type FetchExpoOutcome =
   | { status: "found"; expo: ExpoItem }
   | { status: "not-found" }
   | { status: "failed"; error: string };
 
-export async function fetchExpoOutcome(
-  id: string | number,
-  options: { includeAccreditation?: boolean } = {},
-): Promise<FetchExpoOutcome> {
+export async function fetchExpoOutcome(id: string | number): Promise<FetchExpoOutcome> {
   try {
-    // Accreditation remains available for the construction schedule, but the
-    // sales screens do not need an extra discovery request for those fields.
-    if (options.includeAccreditation !== false) {
-      await getAccreditationFieldMap().catch(() => undefined);
-    }
     const data = await callBx<{ item: CrmItem }>("crm.item.get", {
       entityTypeId: EXPO_ENTITY_TYPE_ID,
       id,
@@ -2307,7 +2072,7 @@ export async function buildExpoAggregate(
   // value when it overruns; the detail page then renders error UI with a
   // retry button instead of an infinite skeleton.
   const expoP = withDeadline(
-    fetchExpoOutcome(expoId, { includeAccreditation: false }),
+    fetchExpoOutcome(expoId),
     deadlineMs,
     {
       status: "failed",
@@ -3048,17 +2813,11 @@ export async function fetchExpoCountsBulk(
   return { byExpoId, diagnostics };
 }
 
-// --- Build-schedule deal details (Iteration 2) ------------------------------
-//
-// The "График застройки" tab needs full deal details (id, title, client,
-// manager, budget, stage) for every deal in BUILD_SCHEDULE_STAGE_IDS that is
-// linked to a visible exhibition. We reuse the same chunked `@<linkField>`
-// pattern as fetchExpoCountsBulk so the worst-case is O(ceil(N/30)) REST
-// requests for N visible exhibitions. Bitrix supports stacking filter keys,
-// so we add `@STAGE_ID: BUILD_SCHEDULE_STAGE_IDS` to push the stage filter
-// server-side as well.
+// --- Sales calendar deal details -------------------------------------------
+// Fetch the deals linked to visible exhibitions, restricted to the stages
+// selected by the user. Chunked link-field requests keep the call count bounded.
 
-export type BuildScheduleDeal = {
+export type CalendarDeal = {
   id: number;
   expoIds: number[];
   title: string;
@@ -3073,7 +2832,7 @@ export type BuildScheduleDeal = {
   raw: Record<string, unknown>;
 };
 
-export type BuildScheduleDiagnostics = {
+export type CalendarDealsDiagnostics = {
   expoIdsRequested: number;
   stageIds: string[];
   dealField: string | null;
@@ -3088,10 +2847,10 @@ export type BuildScheduleDiagnostics = {
   deadlineReached: boolean;
 };
 
-export type BuildScheduleResult = {
-  byExpoId: Map<number, BuildScheduleDeal[]>;
-  deals: BuildScheduleDeal[];
-  diagnostics: BuildScheduleDiagnostics;
+export type CalendarDealsResult = {
+  byExpoId: Map<number, CalendarDeal[]>;
+  deals: CalendarDeal[];
+  diagnostics: CalendarDealsDiagnostics;
 };
 
 export function formatBitrixUserName(user: Record<string, unknown>): string | undefined {
@@ -3208,7 +2967,7 @@ export async function fetchBitrixContactNames(
   return names;
 }
 
-const BUILD_SCHEDULE_DEAL_SELECT = [
+const CALENDAR_DEAL_SELECT = [
   "ID",
   "TITLE",
   "STAGE_ID",
@@ -3280,7 +3039,7 @@ function bitrixDealUrl(id: number): string | undefined {
   return `${portal.replace(/\/$/, "")}/crm/deal/details/${id}/`;
 }
 
-export async function fetchBuildScheduleDeals(
+export async function fetchCalendarDeals(
   expoIds: Array<number | string>,
   options: {
     stageIds?: string[];
@@ -3288,7 +3047,7 @@ export async function fetchBuildScheduleDeals(
     concurrency?: number;
     dealField?: string | null;
   } = {},
-): Promise<BuildScheduleResult> {
+): Promise<CalendarDealsResult> {
   const start = Date.now();
   const ids = Array.from(
     new Set(
@@ -3298,10 +3057,7 @@ export async function fetchBuildScheduleDeals(
     ),
   ).sort((a, b) => a - b);
 
-  const stageIds =
-    options.stageIds && options.stageIds.length > 0
-      ? options.stageIds
-      : BUILD_SCHEDULE_STAGE_IDS;
+  const stageIds = options.stageIds ?? [];
   const dealField =
     options.dealField === undefined ? dealExpoFieldCode : options.dealField;
   const chunkSize = Math.max(
@@ -3313,12 +3069,12 @@ export async function fetchBuildScheduleDeals(
     Math.min(4, Math.floor(options.concurrency ?? BULK_COUNTS_CONCURRENCY_DEFAULT)),
   );
 
-  const byExpoId = new Map<number, BuildScheduleDeal[]>();
+  const byExpoId = new Map<number, CalendarDeal[]>();
   ids.forEach((id) => byExpoId.set(id, []));
-  const deals: BuildScheduleDeal[] = [];
+  const deals: CalendarDeal[] = [];
   const seenDeals = new Set<number>();
 
-  const diagnostics: BuildScheduleDiagnostics = {
+  const diagnostics: CalendarDealsDiagnostics = {
     expoIdsRequested: ids.length,
     stageIds: [...stageIds],
     dealField,
@@ -3333,14 +3089,14 @@ export async function fetchBuildScheduleDeals(
     deadlineReached: false,
   };
 
-  if (!dealField || ids.length === 0) {
+  if (!dealField || ids.length === 0 || stageIds.length === 0) {
     if (!dealField) diagnostics.dealFailures.push("Deal UF не настроен");
     diagnostics.durationMs = Date.now() - start;
     return { byExpoId, deals, diagnostics };
   }
 
   const select = Array.from(
-    new Set([...BUILD_SCHEDULE_DEAL_SELECT, dealField]),
+    new Set([...CALENDAR_DEAL_SELECT, dealField]),
   );
   const chunks = chunkArray(ids, chunkSize);
   diagnostics.dealChunks = chunks.length;
@@ -3360,15 +3116,14 @@ export async function fetchBuildScheduleDeals(
     const stageTail = stageRaw.split(":").pop() ?? stageRaw;
     // Server-side stage filter may not be supported on every account; double
     // check client-side against the caller-supplied whitelist so unexpected
-    // rows are dropped quietly. We honor the user's stage selection here —
-    // not the env-hardcoded build-schedule list — so custom pickers work.
+    // rows are dropped quietly. Honor the user's stage selection.
     if (!stageWhitelist.has(stageRaw) && !stageWhitelist.has(stageTail)) {
       return;
     }
     const targets = rowTargets(row, chunkIds);
     if (targets.length === 0) return;
 
-    let entry: BuildScheduleDeal;
+    let entry: CalendarDeal;
     if (seenDeals.has(dealId)) {
       const existing = deals.find((d) => d.id === dealId);
       if (!existing) return;
@@ -3487,27 +3242,4 @@ export async function fetchBuildScheduleDeals(
 
   diagnostics.durationMs = Date.now() - start;
   return { byExpoId, deals, diagnostics };
-}
-
-// Aggregation/filter helper exposed for tests and the BuildScheduleView so
-// the visible exhibition list shrinks to only those with at least one deal.
-export function filterExposWithBuildScheduleDeals(
-  expos: ExpoItem[],
-  byExpoId: Map<number, BuildScheduleDeal[]> | undefined,
-): ExpoItem[] {
-  if (!byExpoId) return [];
-  return expos.filter((e) => (byExpoId.get(Number(e.id)) ?? []).length > 0);
-}
-
-// Tiny pure helper for tests: classify a stage id/tail against the build
-// schedule whitelist without pulling the full deal-status matcher.
-export function isBuildScheduleStage(
-  stageId: string | undefined | null,
-  whitelist: string[] = BUILD_SCHEDULE_STAGE_IDS,
-): boolean {
-  if (stageId === undefined || stageId === null) return false;
-  const text = String(stageId).trim();
-  if (!text) return false;
-  const tail = text.split(":").pop() ?? text;
-  return whitelist.includes(text) || whitelist.includes(tail);
 }
