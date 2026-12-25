@@ -6,6 +6,7 @@ import {
 import {
   stageDisplayColor,
   stageFallbackColor,
+  stageTextColor,
 } from "@/lib/stage-colors";
 import { BuildScheduleDeal, ExpoItem } from "@/lib/expo-data";
 import {
@@ -31,9 +32,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 
-const LEFT_COL_PX = 240;
-const DEAL_BAR_HEIGHT = 18;
-const DEAL_BAR_GAP = 3;
+const LEFT_COL_PX = 280;
+const DEAL_BAR_HEIGHT = 22;
+const DEAL_BAR_GAP = 4;
 const DEAL_STACK_PAD_Y = 6;
 export { stageFallbackColor } from "@/lib/stage-colors";
 
@@ -491,7 +492,7 @@ function ExpoRow({
         </div>
         {dealList.length > 0 ? (
           <div className="mt-0.5 text-xs text-muted-foreground">
-            Сделок: {dealList.length}
+            На диаграмме: {dealList.length}
           </div>
         ) : null}
         {renderRight ? <div className="mt-0.5 truncate">{renderRight(expo)}</div> : null}
@@ -613,6 +614,7 @@ function ExpoRow({
                 DEAL_STACK_PAD_Y + idx * (DEAL_BAR_HEIGHT + DEAL_BAR_GAP);
               const summary = dealSummaryLine(deal, stageTitles);
               const label = dealBarLabel(deal);
+              const background = dealColor(deal, stageTitles, stageColors);
               return (
                 <button
                   key={deal.id}
@@ -623,15 +625,17 @@ function ExpoRow({
                     else if (deal.bitrixUrl)
                       window.open(deal.bitrixUrl, "_blank");
                   }}
-                  className="absolute z-10 truncate rounded px-1 text-left text-[11px] leading-tight text-white shadow-sm transition hover:brightness-110"
+                  className="absolute z-10 truncate rounded px-1.5 text-left text-xs leading-tight shadow-sm transition hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                   style={{
                     top: `${top}px`,
                     height: `${DEAL_BAR_HEIGHT}px`,
                     left: `${left}%`,
                     width: `${width}%`,
-                    background: dealColor(deal, stageTitles, stageColors),
+                    background,
+                    color: stageTextColor(background),
                   }}
                   title={summary}
+                  aria-label={summary}
                   data-testid={`gantt-deal-${deal.id}`}
                 >
                   <span className="truncate">{label}</span>

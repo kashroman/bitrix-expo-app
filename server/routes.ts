@@ -12,7 +12,7 @@ export async function registerRoutes(
         process.env.BITRIX_PORTAL_URL ??
         "https://b24-5syfa7.bitrix24.ru",
       company: process.env.COMPANY_NAME ?? "interpro.pro",
-      appName: "Календарь выставок",
+      appName: "Календарь сделок",
       placements: {
         dealTab: "CRM_DEAL_DETAIL_TAB",
         dynamicTabTemplate: "CRM_DYNAMIC_{entityTypeId}_DETAIL_TAB",

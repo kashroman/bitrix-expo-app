@@ -4,9 +4,8 @@ import { Link } from "wouter";
 import { ArrowDown, ArrowLeft, ArrowUp, ArrowUpDown, ExternalLink } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Shell, PageTitle, LoadingRows } from "./shell";
+import { Shell, PageTitle, Empty, LoadingRows } from "./shell";
 import { LeadFunnel, DealFunnel } from "@/components/funnel";
-import { AccreditationCard } from "@/components/accreditation-card";
 import {
   buildExpoAggregate,
   fetchDealStages,
@@ -68,7 +67,7 @@ export default function EventDetailPage({
         </Link>
       </div>
 
-      <PageTitle eyebrow="Выставка" title={title} description={`ID выставки: ${eventId}`} />
+      <PageTitle eyebrow="Выставка" title={title} />
 
       {!inBitrix ? (
         <DemoState eventId={eventId} />
@@ -99,14 +98,18 @@ export default function EventDetailPage({
         </>
       ) : foundData ? (
         <>
+          {foundData.leadIncomplete || foundData.dealIncomplete ? (
+            <div className="mb-4 flex flex-wrap items-center gap-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" role="status">
+              <span>Не удалось полностью загрузить {foundData.leadIncomplete && foundData.dealIncomplete ? "лиды и сделки" : foundData.leadIncomplete ? "лиды" : "сделки"}. Обновите данные, чтобы увидеть точную сводку.</span>
+              <Button variant="outline" size="sm" onClick={() => agg.refetch()}>Повторить</Button>
+            </div>
+          ) : null}
           <div className="grid gap-4 lg:grid-cols-[1.1fr_.9fr]">
             <Card>
               <CardHeader>
                 <CardTitle className="text-lg">Информация о выставке</CardTitle>
               </CardHeader>
               <CardContent className="space-y-2 text-sm">
-                <FieldLine label="ID" value={String(foundData.expo.id)} />
-                <FieldLine label="Название" value={foundData.expo.title} />
                 <FieldLine label="Проведение" value={formatDateRange(foundData.expo.expoStart, foundData.expo.expoEnd)} />
                 <FieldLine label="Монтаж" value={formatDateRange(foundData.expo.installStart, foundData.expo.installEnd)} />
                 <FieldLine label="Демонтаж" value={formatDateRange(foundData.expo.dismantleStart, foundData.expo.dismantleEnd)} />
@@ -127,20 +130,16 @@ export default function EventDetailPage({
             <div className="grid gap-4">
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between">
-                  <CardTitle className="text-lg">KPI</CardTitle>
+                  <CardTitle className="text-lg">Итоги по выставке</CardTitle>
                 </CardHeader>
                 <CardContent className="grid grid-cols-2 gap-3 md:grid-cols-4">
-                  <Kpi label="Лидов" value={foundData.leadStats.total} href={`/event/${eventId}/leads`} />
-                  <Kpi label="Успешных" value={foundData.leadStats.success} tone="success" href={`/event/${eventId}/leads?group=success`} />
-                  <Kpi label="Сделок" value={foundData.dealStats.total} href={`/event/${eventId}/deals`} />
-                  <Kpi label="Выигранных" value={foundData.dealStats.won} tone="success" href={`/event/${eventId}/deals?group=won`} />
+                  <Kpi label="Лидов" value={foundData.leadIncomplete ? undefined : foundData.leadStats.total} href={`/event/${eventId}/leads`} />
+                  <Kpi label="Успешных" value={foundData.leadIncomplete ? undefined : foundData.leadStats.success} tone="success" href={`/event/${eventId}/leads?group=success`} />
+                  <Kpi label="Сделок" value={foundData.dealIncomplete ? undefined : foundData.dealStats.total} href={`/event/${eventId}/deals`} />
+                  <Kpi label="Выигранных" value={foundData.dealIncomplete ? undefined : foundData.dealStats.won} tone="success" href={`/event/${eventId}/deals?group=won`} />
                 </CardContent>
               </Card>
             </div>
-          </div>
-
-          <div className="mt-4">
-            <AccreditationCard expo={foundData.expo} />
           </div>
 
           <div className="mt-4 grid gap-4 lg:grid-cols-2">
@@ -152,12 +151,12 @@ export default function EventDetailPage({
                 </Link>
               </CardHeader>
               <CardContent>
-                <LeadFunnel
+                {foundData.leadIncomplete ? <Empty text="Данные по лидам загружены не полностью." /> : <LeadFunnel
                   stats={foundData.leadStats}
                   onSelect={(group: LeadGroupKey) => {
                     window.location.hash = `/event/${eventId}/leads?group=${group}`;
                   }}
-                />
+                />}
               </CardContent>
             </Card>
 
@@ -169,22 +168,22 @@ export default function EventDetailPage({
                 </Link>
               </CardHeader>
               <CardContent>
-                <DealFunnel
+                {foundData.dealIncomplete ? <Empty text="Данные по сделкам загружены не полностью." /> : <DealFunnel
                   stats={foundData.dealStats}
                   onSelect={(group: DealGroupKey) => {
                     window.location.hash = `/event/${eventId}/deals?group=${group}`;
                   }}
-                />
+                />}
               </CardContent>
             </Card>
           </div>
 
-          <div className="mt-4">
+          {!foundData.dealIncomplete ? <div className="mt-4">
             <ExhibitionDealsTable
               deals={foundData.deals}
               expoTitle={foundData.expo.title}
             />
-          </div>
+          </div> : null}
         </>
       ) : null}
     </Shell>
@@ -207,7 +206,7 @@ function DemoState({ eventId }: { eventId: string }) {
           сохраняются.
         </p>
         <p className="text-muted-foreground">
-          Чтобы увидеть реальные данные, откройте приложение из меню Bitrix24: CRM → Аналитика → Календарь выставок,
+          Чтобы увидеть реальные данные, откройте приложение из меню Bitrix24: CRM → Аналитика → Календарь сделок,
           либо вкладку «Выставка» у сделки или лида.
         </p>
         <div className="flex flex-wrap gap-2 pt-1">
@@ -456,17 +455,25 @@ function Kpi({
   href,
 }: {
   label: string;
-  value: number;
+  value: number | undefined;
   tone?: "success";
   href: string;
 }) {
+  const content = (
+    <>
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className={`mt-1 text-2xl font-semibold tabular-nums ${tone === "success" ? "text-emerald-600 dark:text-emerald-400" : ""}`}>
+        {value ?? "—"}
+      </div>
+    </>
+  );
+  if (value === undefined) {
+    return <div className="rounded-lg border bg-card p-3" aria-label={`${label}: данные загружены не полностью`}>{content}</div>;
+  }
   return (
     <Link href={href}>
       <a className="block rounded-lg border bg-card p-3 transition hover:bg-accent/50 focus:outline-none focus:ring-2 focus:ring-primary/50">
-      <div className="text-xs text-muted-foreground">{label}</div>
-      <div className={`mt-1 text-2xl font-semibold tabular-nums ${tone === "success" ? "text-emerald-600 dark:text-emerald-400" : ""}`}>
-        {value}
-      </div>
+      {content}
       </a>
     </Link>
   );

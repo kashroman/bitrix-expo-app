@@ -41,7 +41,7 @@ export type AccreditationDeadlines = {
   fifty?: string;
   hundred?: string;
 };
-import { fetchLinkedEntities, LinkFieldChoice } from "./expo-link";
+import { fetchLinkedEntities, linkedOutcomeIncomplete, LinkFieldChoice } from "./expo-link";
 
 export type ExpoItem = {
   id: number;
@@ -97,6 +97,8 @@ export type ExpoAggregateFound = {
   expo: ExpoItem;
   leadStats: LeadStats;
   dealStats: DealStats;
+  leadIncomplete: boolean;
+  dealIncomplete: boolean;
   leads: CrmItem[];
   deals: CrmItem[];
   diagnostics: ExpoAggregateDiagnostics;
@@ -413,7 +415,7 @@ export function monthBoundsIso(activeMonth: Date): {
 // Tight select list — we only need the id/title/date fields and responsible
 // assignee for filtering / display. Built dynamically so any newly-discovered
 // montage/dismantle fields are included once detection completes.
-function buildMonthExpoSelect(): string[] {
+function buildMonthExpoSelect(includeAccreditation = false): string[] {
   // Always include all six pinned date codes so server-side returns the
   // mount/dismantle phases even before runtime field discovery completes.
   // Dynamic codes from expoDateSelectCodes() may add discovered duplicates
@@ -432,7 +434,7 @@ function buildMonthExpoSelect(): string[] {
     EXPO_DATE_FIELDS.dismantleEnd,
   ];
   const dynamic = expoDateSelectCodes();
-  const accreditation = accreditationSelectCodes();
+  const accreditation = includeAccreditation ? accreditationSelectCodes() : [];
   const merged = new Set<string>(
     [...base, ...dynamic, ...accreditation].filter((s): s is string => Boolean(s)),
   );
@@ -575,7 +577,6 @@ export async function fetchExposByMonth(
   // on failure — the static EXPO_DATE_FIELDS pins still work.
   try {
     await getExpoFieldDiscovery();
-    await getAccreditationFieldMap().catch(() => undefined);
   } catch {
     // discovery already records the error in its own notes
   }
@@ -867,7 +868,7 @@ export async function fetchExposWithAccreditationDeadlinesByMonth(
     ];
   });
   if (!filters.length) return { items: [], incomplete: true };
-  const select = buildMonthExpoSelect();
+  const select = buildMonthExpoSelect(true);
   const byId = new Map<number, ExpoItem>();
   let incomplete = filters.length < 12;
   // Keep the burst small: Bitrix may reject too many simultaneous REST calls.
@@ -1013,11 +1014,16 @@ export type FetchExpoOutcome =
   | { status: "not-found" }
   | { status: "failed"; error: string };
 
-export async function fetchExpoOutcome(id: string | number): Promise<FetchExpoOutcome> {
+export async function fetchExpoOutcome(
+  id: string | number,
+  options: { includeAccreditation?: boolean } = {},
+): Promise<FetchExpoOutcome> {
   try {
-    // Field discovery must complete before normalizing the item, including
-    // when the detail page is opened directly instead of from the calendar.
-    await getAccreditationFieldMap().catch(() => undefined);
+    // Accreditation remains available for the construction schedule, but the
+    // sales screens do not need an extra discovery request for those fields.
+    if (options.includeAccreditation !== false) {
+      await getAccreditationFieldMap().catch(() => undefined);
+    }
     const data = await callBx<{ item: CrmItem }>("crm.item.get", {
       entityTypeId: EXPO_ENTITY_TYPE_ID,
       id,
@@ -2271,7 +2277,7 @@ export async function buildExpoAggregate(
   // value when it overruns; the detail page then renders error UI with a
   // retry button instead of an infinite skeleton.
   const expoP = withDeadline(
-    fetchExpoOutcome(expoId),
+    fetchExpoOutcome(expoId, { includeAccreditation: false }),
     deadlineMs,
     {
       status: "failed",
@@ -2354,6 +2360,17 @@ export async function buildExpoAggregate(
   const deals = (dealOutcome?.rows ?? []) as CrmItem[];
   const leadStatuses = leadStatusesRes.status === "fulfilled" ? leadStatusesRes.value : [];
   const dealStages = dealStagesRes.status === "fulfilled" ? dealStagesRes.value : [];
+  const leadStatusById = new Map(leadStatuses.map((status) => [status.id, status]));
+  const dealStageById = new Map(dealStages.map((stage) => [stage.id, stage]));
+  const leadIncomplete = linkedOutcomeIncomplete(leadOutcome) || leads.some((lead) => {
+    const id = rawLeadStatusId(lead);
+    return !classifyLead(id, leadStatusById.get(id));
+  });
+  const dealIncomplete = linkedOutcomeIncomplete(dealOutcome) || deals.some((deal) => {
+    const id = rawStageId(deal);
+    const tail = normalizedStageTail(id);
+    return !classifyDeal(id, dealStageById.get(id) ?? dealStageById.get(tail));
+  });
 
   return {
     status: "found",
@@ -2362,6 +2379,8 @@ export async function buildExpoAggregate(
     deals,
     leadStats: computeLeadStats(leads, statusTitleMap(leadStatuses), statusSemanticMap(leadStatuses)),
     dealStats: computeDealStats(deals, statusTitleMap(dealStages), statusSemanticMap(dealStages)),
+    leadIncomplete,
+    dealIncomplete,
     diagnostics: {
       lead: leadChoice,
       deal: dealChoice,
@@ -2377,13 +2396,14 @@ export async function buildExpoAggregate(
 // short maxPages, short deadline, narrow select. The Gantt row renders
 // before counts are available; counts are advisory.
 
-export type ExpoCountsLeadGroup = "inWork" | "declined" | "success";
+export type ExpoCountsLeadGroup = "new" | "inWork" | "declined" | "success";
 export type ExpoCountsDealGroup = "inWork" | "unsuccessful" | "successful";
 
 export type ExpoCounts = {
   expoId: number;
   leads: {
     total: number;
+    new: number;
     inWork: number;
     declined: number;
     success: number;
@@ -2420,7 +2440,8 @@ function rawLeadStatusId(item: Record<string, unknown>): string {
 function classifyLead(statusId: string, status?: StatusRef): ExpoCountsLeadGroup | undefined {
   if (!groupForLead(statusId) && !status) return undefined;
   const g = resolveLeadGroup(statusId, status?.title, status?.semantic);
-  if (g === "new" || g === "inWork") return "inWork";
+  if (g === "new") return "new";
+  if (g === "inWork") return "inWork";
   if (g === "declined") return "declined";
   if (g === "success") return "success";
   return undefined;
@@ -2453,6 +2474,7 @@ export async function fetchExpoCounts(
     expoId: Number.isFinite(numericId) ? numericId : 0,
     leads: {
       total: 0,
+      new: 0,
       inWork: 0,
       declined: 0,
       success: 0,
@@ -2527,7 +2549,8 @@ export async function fetchExpoCounts(
     rows.forEach((row) => {
       const statusId = rawLeadStatusId(row);
       const cls = classifyLead(statusId, leadStatusById.get(statusId));
-      if (cls === "inWork") counts.leads.inWork += 1;
+      if (cls === "new") counts.leads.new += 1;
+      else if (cls === "inWork") counts.leads.inWork += 1;
       else if (cls === "declined") counts.leads.declined += 1;
       else if (cls === "success") counts.leads.success += 1;
       else {
@@ -2637,6 +2660,7 @@ function emptyExpoCounts(expoId: number): ExpoCounts {
     expoId,
     leads: {
       total: 0,
+      new: 0,
       inWork: 0,
       declined: 0,
       success: 0,
@@ -2847,7 +2871,8 @@ export async function fetchExpoCountsBulk(
       counts.leads.total += 1;
       const statusId = rawLeadStatusId(row);
       const cls = classifyLead(statusId, leadStatusById.get(statusId));
-      if (cls === "inWork") counts.leads.inWork += 1;
+      if (cls === "new") counts.leads.new += 1;
+      else if (cls === "inWork") counts.leads.inWork += 1;
       else if (cls === "declined") counts.leads.declined += 1;
       else if (cls === "success") counts.leads.success += 1;
       else {
@@ -3027,6 +3052,7 @@ export type BuildScheduleDiagnostics = {
   dealRowsLoaded: number;
   dealRowsKept: number;
   dealFailures: string[];
+  metadataFailures?: string[];
   durationMs: number;
   truncated: boolean;
   deadlineReached: boolean;
@@ -3271,6 +3297,7 @@ export async function fetchBuildScheduleDeals(
     dealRowsLoaded: 0,
     dealRowsKept: 0,
     dealFailures: [],
+    metadataFailures: [],
     durationMs: 0,
     truncated: false,
     deadlineReached: false,
@@ -3289,6 +3316,11 @@ export async function fetchBuildScheduleDeals(
   diagnostics.dealChunks = chunks.length;
 
   const stageWhitelist = new Set(stageIds);
+  const rowTargets = (row: Record<string, unknown>, chunkIds: number[]) => {
+    const linked = Array.from(new Set(expoIdsFromLinkValue(readLinkFieldValue(row, dealField))));
+    const matched = linked.filter((id) => chunkIds.includes(id) && byExpoId.has(id));
+    return matched.length ? matched : !linked.length && chunkIds.length === 1 ? [chunkIds[0]] : [];
+  };
   const recordRow = (row: Record<string, unknown>, chunkIds: number[]) => {
     const dealIdRaw =
       readDealRowField(row, "ID") ?? readDealRowField(row, "id");
@@ -3303,17 +3335,8 @@ export async function fetchBuildScheduleDeals(
     if (!stageWhitelist.has(stageRaw) && !stageWhitelist.has(stageTail)) {
       return;
     }
-    const linked = expoIdsFromLinkValue(readLinkFieldValue(row, dealField));
-    const expoMatches = linked.filter((tid) => byExpoId.has(tid));
-    const targets = expoMatches.length > 0 ? expoMatches : [];
-    if (targets.length === 0) {
-      // Fallback for accounts where the link value comes back empty/encoded
-      // unexpectedly: attribute to the first chunk id so the deal still
-      // shows up somewhere instead of being silently lost.
-      const fallback = chunkIds.find((id) => byExpoId.has(id));
-      if (fallback === undefined) return;
-      targets.push(fallback);
-    }
+    const targets = rowTargets(row, chunkIds);
+    if (targets.length === 0) return;
 
     let entry: BuildScheduleDeal;
     if (seenDeals.has(dealId)) {
@@ -3353,7 +3376,7 @@ export async function fetchBuildScheduleDeals(
     }
   };
 
-  await runChunkedRequests(chunks, concurrency, async (chunkIds) => {
+  const processChunk = async (chunkIds: number[]): Promise<void> => {
     diagnostics.dealRequests += 1;
     try {
       const res = await listAllBxDetailed<Record<string, unknown>>(
@@ -3373,15 +3396,30 @@ export async function fetchBuildScheduleDeals(
           deadlineMs: BULK_COUNTS_DEADLINE_MS,
         },
       );
+      const unassignable = res.rows.some((row) => rowTargets(row, chunkIds).length === 0);
+      if (chunkIds.length > 1 && (res.truncated || res.deadlineReached || unassignable)) {
+        const middle = Math.ceil(chunkIds.length / 2);
+        await processChunk(chunkIds.slice(0, middle));
+        await processChunk(chunkIds.slice(middle));
+        return;
+      }
+      if (unassignable) diagnostics.dealFailures.push("Не удалось определить выставку для некоторых сделок");
       diagnostics.dealRowsLoaded += res.rows.length;
       if (res.truncated) diagnostics.truncated = true;
       if (res.deadlineReached) diagnostics.deadlineReached = true;
       for (const row of res.rows) recordRow(row, chunkIds);
     } catch (err) {
+      if (chunkIds.length > 1) {
+        const middle = Math.ceil(chunkIds.length / 2);
+        await processChunk(chunkIds.slice(0, middle));
+        await processChunk(chunkIds.slice(middle));
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       diagnostics.dealFailures.push(msg);
     }
-  });
+  };
+  await runChunkedRequests(chunks, concurrency, processChunk);
 
   // crm.deal.list reliably returns related company/contact IDs, but display
   // names are absent on some portals. Resolve them after the bounded deal
@@ -3396,27 +3434,26 @@ export async function fetchBuildScheduleDeals(
   const assigneeIds = deals
     .map((deal) => deal.assignedById)
     .filter((id): id is string => Boolean(id));
-  try {
-    const [companies, contacts, assignees] = await Promise.all([
-      fetchBitrixCompanyNames(companyIds),
-      fetchBitrixContactNames(contactIds),
-      fetchBitrixUserNames(assigneeIds),
-    ]);
-    deals.forEach((deal) => {
-      if (!deal.clientName) {
-        const companyId = String(readDealRowField(deal.raw, "COMPANY_ID") ?? "").trim();
-        const contactId = String(readDealRowField(deal.raw, "CONTACT_ID") ?? "").trim();
-        deal.clientName = companies.get(companyId) ?? contacts.get(contactId);
-      }
-      if (deal.assignedById) {
-        deal.manager = assignees.get(deal.assignedById) ?? deal.manager;
-      }
-    });
-  } catch (err) {
-    diagnostics.dealFailures.push(
-      `Не удалось загрузить названия клиентов и ответственных: ${err instanceof Error ? err.message : String(err)}`,
-    );
+  const metadata = await Promise.allSettled([
+    fetchBitrixCompanyNames(companyIds),
+    fetchBitrixContactNames(contactIds),
+    fetchBitrixUserNames(assigneeIds),
+  ]);
+  const names = metadata.map((result) => result.status === "fulfilled" ? result.value : new Map<string, string>());
+  if (metadata.some((result) => result.status === "rejected")) {
+    diagnostics.metadataFailures?.push("Не удалось загрузить некоторые имена клиентов или ответственных");
   }
+  const [companies, contacts, assignees] = names;
+  deals.forEach((deal) => {
+    if (!deal.clientName) {
+      const companyId = String(readDealRowField(deal.raw, "COMPANY_ID") ?? "").trim();
+      const contactId = String(readDealRowField(deal.raw, "CONTACT_ID") ?? "").trim();
+      deal.clientName = companies.get(companyId) ?? contacts.get(contactId);
+    }
+    if (deal.assignedById) {
+      deal.manager = assignees.get(deal.assignedById) ?? deal.manager;
+    }
+  });
 
   diagnostics.durationMs = Date.now() - start;
   return { byExpoId, deals, diagnostics };

@@ -27,7 +27,7 @@ export function Shell({ children, embedded }: { children: React.ReactNode; embed
             <Logo />
             <div>
               <div className="text-sm font-semibold leading-none" data-testid="text-app-name">
-                Календарь выставок
+                Календарь сделок
               </div>
               <div className="text-xs text-muted-foreground" data-testid="text-company-name">
                 interpro.pro · Bitrix24 CRM

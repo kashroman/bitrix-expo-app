@@ -78,7 +78,7 @@ describe("exhibition counters", () => {
       assert.deepEqual([one.leads.total, one.leads.declined, one.leads.success], [2, 1, 1]);
       assert.deepEqual([two.leads.total, two.leads.declined, two.deals.total], [1, 1, 1]);
       assert.deepEqual([three.leads.total, three.deals.unsuccessful], [1, 1]);
-      assert.deepEqual([four.leads.inWork, four.deals.inWork], [1, 1]);
+      assert.deepEqual([four.leads.new, four.leads.inWork, four.deals.inWork], [1, 0, 1]);
       assert.ok(result.diagnostics.leadRequests > 1);
       assert.ok(Array.from(result.byExpoId.values()).every((counts) => !counts.partial));
 

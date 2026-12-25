@@ -7,6 +7,7 @@ import type {
 export const CALENDAR_FILTER_KEYS = {
   month: "calMonth",
   stages: "calStages",
+  stagesExplicit: "calStagesSet",
   managers: "calManagers",
   onlyWithDeals: "calWithDeals",
   includeLost: "calLost",
@@ -69,12 +70,12 @@ export function readCalendarFilters(
     ),
     stageIds,
     managerIds: csv(params.get(CALENDAR_FILTER_KEYS.managers)),
-    onlyWithDeals: bool(params.get(CALENDAR_FILTER_KEYS.onlyWithDeals), true),
+    onlyWithDeals: bool(params.get(CALENDAR_FILTER_KEYS.onlyWithDeals), false),
     includeLost: bool(params.get(CALENDAR_FILTER_KEYS.includeLost), false),
     // Older versions could persist an empty calStages value after failing to
     // resolve the former default stage. Treat it as unset so the current
     // defaults are applied on the next calendar load.
-    hasExplicitStages: stageIds.length > 0,
+    hasExplicitStages: stageIds.length > 0 || params.get(CALENDAR_FILTER_KEYS.stagesExplicit) === "1",
   };
 }
 
@@ -85,6 +86,7 @@ export function writeCalendarFilters(
   const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
   params.set(CALENDAR_FILTER_KEYS.month, state.monthKey);
   params.set(CALENDAR_FILTER_KEYS.stages, state.stageIds.join(","));
+  params.set(CALENDAR_FILTER_KEYS.stagesExplicit, "1");
   if (state.managerIds.length > 0) {
     params.set(CALENDAR_FILTER_KEYS.managers, state.managerIds.join(","));
   } else {

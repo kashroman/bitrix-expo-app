@@ -1,7 +1,7 @@
 import React, { useMemo, useState, useEffect } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { Link } from "wouter";
-import { RefreshCw, BarChart3, ChevronDown, Loader2, Hammer, Filter } from "lucide-react";
+import { RefreshCw, BarChart3, ChevronDown, Loader2, Hammer, Filter, Search, UserRound } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -23,7 +23,6 @@ import {
   fetchDealsForStageProbe,
   fetchExpoList,
   fetchExposByMonth,
-  fetchExposWithAccreditationDeadlinesByMonth,
   fetchDealStages,
   fetchDealStagesDetailed,
   fetchMonthlyDealsByRecentScan,
@@ -41,12 +40,11 @@ import type {
   MonthExpoLoadResult,
   RecentScanResult,
   StatusRef,
-  AccreditationMonthLoadResult,
 } from "@/lib/expo-data";
 import type { CrmItem } from "@/lib/bitrix";
 import { formatDateRange, parseDate, formatValue } from "@/lib/format";
 import { queryClient } from "@/lib/queryClient";
-import { isInsideBitrix, openBitrixPath } from "@/lib/bitrix";
+import { callBx, isInsideBitrix, openBitrixPath } from "@/lib/bitrix";
 import {
   defaultStageIdsFromThreshold,
   filterDealsByManagers,
@@ -102,12 +100,10 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
   // ViewMode so historical view-mode-driven branches still type-check and
   // can be re-enabled later without a deeper refactor.
   const view = "gantt" as ViewMode;
-  // Filters by period / responsible / title search were removed from the UI
-  // per user request. The state is retained as constants so the filtering
-  // logic below stays intact (and easy to re-enable later if needed).
+  // Keep the exhibition list scoped to the visible calendar month.
   const period: PeriodMode = "all";
   const responsible = "all";
-  const search = "";
+  const [search, setSearch] = useState("");
   const [initialFilters] = useState(() =>
     readCalendarFilters(
       typeof window === "undefined" ? "" : window.location.search,
@@ -126,9 +122,6 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     initialFilters.onlyWithDeals,
   );
   const [includeLost, setIncludeLost] = useState(initialFilters.includeLost);
-  // Accreditation deadlines are part of the calendar by default, so users
-  // do not have to discover or enable a separate filter to see them.
-  const showAccreditation = true;
   const [stageDefaultsResolved, setStageDefaultsResolved] = useState(
     initialFilters.hasExplicitStages,
   );
@@ -227,22 +220,7 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     });
   }, [activeExpos, responsible, search, period]);
 
-  // Future exhibitions can be relevant even when their next deadline is in a
-  // different month: a 0% or surcharge period may already cross this month.
-  const accreditationExposQuery = useQuery<AccreditationMonthLoadResult>({
-    queryKey: ["expo-accreditation-deadlines-month", activeMonthKey],
-    queryFn: () => fetchExposWithAccreditationDeadlinesByMonth(activeMonth),
-    enabled: isBitrix && view === "gantt" && showAccreditation,
-    staleTime: 5 * 60_000,
-    refetchOnWindowFocus: false,
-    retry: false,
-  });
-  const ganttCandidates = useMemo(() => {
-    if (!showAccreditation) return filtered;
-    const byId = new Map(filtered.map((expo) => [expo.id, expo]));
-    for (const expo of accreditationExposQuery.data?.items ?? []) byId.set(expo.id, expo);
-    return Array.from(byId.values());
-  }, [accreditationExposQuery.data, filtered, showAccreditation]);
+  const ganttCandidates = filtered;
 
   const stagesListQuery = useQuery<DealStagesResult>({
     queryKey: ["deal-stages-detailed"],
@@ -267,12 +245,13 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
   );
 
   useEffect(() => {
-    if (stageDefaultsResolved || stagesListQuery.isLoading) return;
+    if (stageDefaultsResolved || stagesListQuery.isLoading || !stagesListQuery.data?.stages.length) return;
     setSelectedStageIds(defaultStageIds);
     setStageDefaultsResolved(true);
   }, [
     defaultStageIds,
     stageDefaultsResolved,
+    stagesListQuery.data?.stages.length,
     stagesListQuery.isLoading,
   ]);
 
@@ -304,8 +283,8 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
   // when the user clears it, the query is disabled and the calendar shows
   // the bare phase grid.
   const buildScheduleExpoIds = useMemo(
-    () => ganttCandidates.map((e) => Number(e.id)),
-    [ganttCandidates],
+    () => activeExpos.map((e) => Number(e.id)),
+    [activeExpos],
   );
   const buildScheduleKey = useMemo(
     () => buildScheduleExpoIds.slice().sort((a, b) => a - b),
@@ -359,6 +338,17 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     refetchOnWindowFocus: false,
     retry: false,
   });
+  const currentUserQuery = useQuery({
+    queryKey: ["bitrix-current-user"],
+    queryFn: () => callBx<{ ID?: string | number; id?: string | number }>("user.current"),
+    enabled: isBitrix,
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const currentUserId = String(currentUserQuery.data?.ID ?? currentUserQuery.data?.id ?? "").trim();
+  const showingMyDeals = Boolean(currentUserId) &&
+    selectedManagerIds.length === 1 && selectedManagerIds[0] === currentUserId;
   const availableManagers = useMemo(() => {
     const managers = new Map<string, string>();
     buildScheduleQuery.data?.deals.forEach((deal) => {
@@ -386,10 +376,14 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     return ganttCandidates.filter((expo) => (byExpoId.get(Number(expo.id)) ?? []).length > 0);
   }, [ganttCandidates, filteredBuildSchedule?.byExpoId, onlyWithDeals]);
 
-  const counterExpoIds = useMemo(
-    () => visibleExpos.map((expo) => expo.id),
-    [visibleExpos],
-  );
+  // Searching by exhibition name should not re-fetch every counter while
+  // the user types. Only the deal-only toggle changes the counter scope.
+  const counterExpoIds = useMemo(() => {
+    if (!onlyWithDeals) return activeExpos.map((expo) => expo.id);
+    const byExpoId = filteredBuildSchedule?.byExpoId;
+    if (!byExpoId) return [];
+    return activeExpos.filter((expo) => (byExpoId.get(Number(expo.id)) ?? []).length > 0).map((expo) => expo.id);
+  }, [activeExpos, filteredBuildSchedule?.byExpoId, onlyWithDeals]);
   const bulkCounts = useBulkExpoCounts(counterExpoIds, {
     enabled: isBitrix && counterExpoIds.length > 0,
   });
@@ -412,21 +406,26 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     });
     return sorts;
   }, [allStages]);
+  const displayStageIds = useMemo(() => sortedStageKey.slice().sort((a, b) =>
+    (stageSorts.get(a) ?? Number.MAX_SAFE_INTEGER) - (stageSorts.get(b) ?? Number.MAX_SAFE_INTEGER) ||
+    (stageTitles.get(a) ?? a).localeCompare(stageTitles.get(b) ?? b, "ru-RU"),
+  ), [sortedStageKey, stageSorts, stageTitles]);
   const resetFilters = () => {
     const now = new Date();
     setActiveMonth(new Date(now.getFullYear(), now.getMonth(), 1));
     setSelectedStageIds(defaultStageIds);
     setSelectedManagerIds([]);
-    setOnlyWithDeals(true);
+    setOnlyWithDeals(false);
     setIncludeLost(false);
+    setSearch("");
   };
 
   return (
     <Shell embedded={embedded}>
       <PageTitle
         eyebrow="Календарь"
-        title="Календарь выставок"
-        description="Выставки выбранного месяца и связанные сделки по стадиям и ответственным."
+        title="Календарь сделок"
+        description="Лиды и сделки по выставкам: отслеживайте работу с клиентами и стадии сделок."
       />
 
       {!isInsideBitrix() && (
@@ -453,6 +452,29 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
             loading={managerNamesQuery.isLoading}
             error={managerNamesQuery.error instanceof Error ? managerNamesQuery.error.message : undefined}
           />
+          {currentUserId ? (
+            <Button
+              variant={showingMyDeals ? "secondary" : "outline"}
+              size="sm"
+              aria-pressed={showingMyDeals}
+              onClick={() => setSelectedManagerIds(showingMyDeals ? [] : [currentUserId])}
+              data-testid="filter-my-deals"
+            >
+              <UserRound className="mr-2 h-4 w-4" />
+              Мои сделки
+            </Button>
+          ) : null}
+          <div className="relative w-full sm:w-56">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Найти выставку"
+              aria-label="Найти выставку"
+              className="h-9 pl-8"
+              data-testid="filter-expo-search"
+            />
+          </div>
           <label className="flex items-center gap-2 text-sm">
             <Checkbox
               checked={onlyWithDeals}
@@ -486,7 +508,9 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
               queryClient.invalidateQueries({ queryKey: ["expo-list-month"] });
               queryClient.invalidateQueries({ queryKey: ["build-schedule-deals"] });
               queryClient.invalidateQueries({ queryKey: ["build-schedule-deals-month"] });
-              queryClient.invalidateQueries({ queryKey: ["expo-accreditation-deadlines-month"] });
+              queryClient.invalidateQueries({ queryKey: ["expo-counts-bulk"] });
+              queryClient.invalidateQueries({ queryKey: ["deal-stages-detailed"] });
+              queryClient.invalidateQueries({ queryKey: ["bitrix-user-names"] });
             }}
             data-testid="button-refresh"
           >
@@ -498,24 +522,21 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
 
       <BulkCountsBanner state={bulkCounts} expoCount={counterExpoIds.length} />
 
+      {(stagesListQuery.isError || (stagesListQuery.data && allStages.length === 0)) ? (
+        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" role="status">
+          Не удалось загрузить стадии сделок. Нажмите «Обновить» и проверьте доступ к воронке в Битриксе.
+        </div>
+      ) : null}
       {monthDataIsForActiveMonth && monthExpos.data?.diagnostics.error && !activeIsError ? (
         <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" role="status">
           Некоторые выставки могли не загрузиться. Нажмите «Обновить» и проверьте соединение с Битриксом.
         </div>
       ) : null}
-      {accreditationExposQuery.isFetching ? (
-        <div className="mb-4 flex items-center gap-2 text-sm text-muted-foreground" role="status">
-          <Loader2 className="h-4 w-4 animate-spin" /> Загружаем сроки аккредитации будущих выставок…
-        </div>
-      ) : null}
-      {accreditationExposQuery.isError || accreditationExposQuery.data?.incomplete ? (
-        <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" role="status">
-          Не удалось загрузить все сроки аккредитации будущих выставок. Нажмите «Обновить» и проверьте соединение с Битриксом.
-        </div>
-      ) : null}
-
       <Card>
-        <CardHeader><CardTitle className="text-lg">Выставки ({visibleExpos.length})</CardTitle></CardHeader>
+        <CardHeader className="space-y-1">
+          <CardTitle className="text-lg">Выставки ({visibleExpos.length})</CardTitle>
+          <p className="text-sm text-muted-foreground">Сводка показывает все лиды выставки и её сделки воронки «Продажа Экспо». Полоски — сделки выбранных стадий и ответственных.</p>
+        </CardHeader>
         <CardContent>
           {activeIsLoading ? (
             <LoadingRows />
@@ -537,11 +558,10 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
                   : undefined
               }
               dealsDiagnostics={buildScheduleQuery.data?.diagnostics}
-              selectedStageIds={sortedStageKey}
+              selectedStageIds={displayStageIds}
               stageTitles={stageTitles}
               stageColors={stageColors}
               stageSorts={stageSorts}
-              showAccreditation={showAccreditation}
               emptyMessage={
                 visibleExpos.length === 0
                   ? ganttIsFetchingNewMonth
@@ -552,7 +572,9 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
                         ? "Выберите стадии сделок или снимите фильтр «Только выставки со сделками»."
                     : onlyWithDeals
                       ? "Нет выставок со сделками, подходящими под выбранные стадии и менеджеров."
-                      : "Выставок в выбранном месяце не найдено."
+                      : search.trim()
+                        ? "По вашему запросу выставок в этом месяце не найдено."
+                        : "Выставок в выбранном месяце не найдено."
                   : undefined
               }
             />
@@ -642,7 +664,6 @@ function GanttView({
   stageTitles,
   stageColors,
   stageSorts,
-  showAccreditation = false,
 }: {
   expos: ExpoItem[];
   activeMonth: Date;
@@ -658,7 +679,6 @@ function GanttView({
   stageTitles?: Map<string, string>;
   stageColors?: Map<string, string>;
   stageSorts?: Map<string, number>;
-  showAccreditation?: boolean;
 }) {
   const effectiveEmpty =
     emptyMessage ??
@@ -719,11 +739,15 @@ function GanttView({
         stageColors={stageColors}
         stageSorts={stageSorts}
         selectedStageIds={selectedStageIds}
-        showAccreditation={showAccreditation}
       />
-      {dealsDiagnostics && dealsDiagnostics.dealFailures.length > 0 ? (
+      {dealsDiagnostics && (dealsDiagnostics.dealFailures.length > 0 || dealsDiagnostics.truncated || dealsDiagnostics.deadlineReached) ? (
         <div className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900" data-testid="gantt-deals-diagnostics">
-          Некоторые сделки могли не загрузиться. Нажмите «Обновить» и проверьте соединение с Битриксом.
+          Некоторые сделки могли не загрузиться, поэтому на диаграмме видны не все данные. Нажмите «Обновить» и проверьте соединение с Битриксом.
+        </div>
+      ) : null}
+      {dealsDiagnostics?.metadataFailures?.length ? (
+        <div className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900" role="status">
+          Не удалось загрузить некоторые имена клиентов или ответственных. Попробуйте обновить данные.
         </div>
       ) : null}
     </div>
@@ -776,10 +800,12 @@ function DealStagePicker({
     }
   };
 
-  const summary =
-    selectedStageIds.length === 0
-      ? "Стадии не выбраны"
-      : `${selectedStageIds.length} стадии`;
+  const count = selectedStageIds.length;
+  const lastTwo = count % 100;
+  const stageWord = lastTwo >= 11 && lastTwo <= 14 ? "стадий"
+    : count % 10 === 1 ? "стадия"
+      : count % 10 >= 2 && count % 10 <= 4 ? "стадии" : "стадий";
+  const summary = count === 0 ? "не выбраны" : `${count} ${stageWord}`;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -849,15 +875,7 @@ function DealStagePicker({
                     style={{ background: color }}
                     aria-label={`Цвет стадии ${stage.title}`}
                   />
-                  <span className="flex-1 leading-tight">
-                    <span className="block font-medium">{stage.title}</span>
-                    <span className="block text-muted-foreground">
-                      ID: <code>{stage.id}</code>
-                      {stage.category !== undefined
-                        ? ` · воронка ${stage.category}`
-                        : ""}
-                    </span>
-                  </span>
+                  <span className="flex-1 font-medium leading-tight">{stage.title}</span>
                 </label>
               );
             })
@@ -893,8 +911,8 @@ function ManagerPicker({
     selectedManagerIds.length === 0
       ? "Все"
       : selectedManagerIds.length === 1
-        ? "1 менеджер"
-        : `${selectedManagerIds.length} менеджера`;
+        ? managers.find((manager) => manager.id === selectedManagerIds[0])?.name ?? "1 сотрудник"
+        : `Выбрано: ${selectedManagerIds.length}`;
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -3155,9 +3173,11 @@ export function ExpoCountsMini({
     return (
       <>
         <b className="text-foreground">{data.leads.total}</b>{" "}
+        <span className="text-blue-700">нов. {data.leads.new}</span>
+        {" · "}
         <span className="text-amber-700 dark:text-amber-300">в раб. {data.leads.inWork}</span>
         {" · "}
-        <span className="text-red-700 dark:text-red-300">неуд. {data.leads.declined}</span>
+        <span className="text-red-700 dark:text-red-300">отказ {data.leads.declined}</span>
         {" · "}
         <span className="text-emerald-700 dark:text-emerald-300">усп. {data.leads.success}</span>
       </>
@@ -3203,17 +3223,12 @@ export function ExpoCountsMini({
 
   return (
     <div
-      className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground"
+      className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground"
       title={tooltip || undefined}
       data-testid={`expo-counts-${expoId}`}
     >
       <span>Лиды: {renderLeadValue()}</span>
       <span>Сделки: {renderDealValue()}</span>
-      {data && !data.errors.deal && !dealIncomplete ? (
-        <span>
-          Стадии: 8={data.deals.stage8} · 9={data.deals.stage9} · WON={data.deals.stageWon}
-        </span>
-      ) : null}
     </div>
   );
 }

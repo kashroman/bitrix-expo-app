@@ -12,7 +12,6 @@ import { EXPO_ENTITY_TYPE_ID, DealGroupKey, LeadGroupKey } from "@/lib/config";
 import { getPlacementEntityId, getPlacementInfo, isInsideBitrix, openAppInNewTab, openBitrixPath } from "@/lib/bitrix";
 import { formatDate, formatDateRange } from "@/lib/format";
 import { ExpoFieldDiscovery, getExpoFieldDiscovery } from "@/lib/expo-fields";
-import { AccreditationCard } from "@/components/accreditation-card";
 
 export default function ExpoTabPage() {
   const placement = isInsideBitrix() ? getPlacementInfo() : {};
@@ -103,17 +102,16 @@ export default function ExpoTabPage() {
               </div>
             </CardContent>
           </Card>
-          <AccreditationCard expo={foundAgg.expo} />
           <Card>
             <CardHeader><CardTitle className="text-base">Лиды</CardTitle></CardHeader>
             <CardContent>
-              <LeadFunnel stats={foundAgg.leadStats} onSelect={(g: LeadGroupKey) => openAppInNewTab(`/event/${foundAgg.expo.id}/leads?group=${g}`)} />
+              {foundAgg.leadIncomplete ? <Empty text="Данные по лидам загружены не полностью. Обновите страницу." /> : <LeadFunnel stats={foundAgg.leadStats} onSelect={(g: LeadGroupKey) => openAppInNewTab(`/event/${foundAgg.expo.id}/leads?group=${g}`)} />}
             </CardContent>
           </Card>
           <Card>
             <CardHeader><CardTitle className="text-base">Сделки</CardTitle></CardHeader>
             <CardContent>
-              <DealFunnel stats={foundAgg.dealStats} onSelect={(g: DealGroupKey) => openAppInNewTab(`/event/${foundAgg.expo.id}/deals?group=${g}`)} />
+              {foundAgg.dealIncomplete ? <Empty text="Данные по сделкам загружены не полностью. Обновите страницу." /> : <DealFunnel stats={foundAgg.dealStats} onSelect={(g: DealGroupKey) => openAppInNewTab(`/event/${foundAgg.expo.id}/deals?group=${g}`)} />}
             </CardContent>
           </Card>
           <div className="lg:col-span-3">

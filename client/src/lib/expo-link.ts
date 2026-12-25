@@ -1,4 +1,4 @@
-import { callBx, CrmField, listAllBx } from "./bitrix";
+import { callBx, CrmField, listAllBxDetailed } from "./bitrix";
 import {
   EXPO_ENTITY_TYPE_ID,
   EXPO_LINK_FIELD,
@@ -25,7 +25,7 @@ export type LinkFieldChoice = {
   candidates: LinkFieldCandidate[];
   chosenField?: string;
   chosenFormat?: string;
-  attempted: { field: string; format: string; count: number; error?: string }[];
+  attempted: { field: string; format: string; count: number; error?: string; incomplete?: boolean }[];
   sampleValues?: Array<{ id?: string; value?: unknown }>;
   hasCustom: boolean;
   usedFallback: boolean;
@@ -222,21 +222,22 @@ async function tryListWithField(
   expoId: string | number,
   baseSelect: string[],
   pinnedFormat?: ExpoLinkFormatOverride,
-): Promise<{ rows: Record<string, unknown>[]; format: string; attempts: { format: string; count: number; error?: string }[] }> {
+): Promise<{ rows: Record<string, unknown>[]; format: string; attempts: { format: string; count: number; error?: string; incomplete?: boolean }[] }> {
   const all = filterFormats(expoId);
   const pinned = pinnedFormat ? all.find((f) => f.label === pinnedFormat) : undefined;
   const formats = pinned ? [pinned] : all;
   const select = Array.from(new Set([...baseSelect, fieldCode]));
-  const attempts: { format: string; count: number; error?: string }[] = [];
+  const attempts: { format: string; count: number; error?: string; incomplete?: boolean }[] = [];
   const categoryFilter = method === "crm.deal.list" ? { CATEGORY_ID: 0 } : {};
   for (const fmt of formats) {
     try {
-      const rows = await listAllBx<Record<string, unknown>>(method, {
+      const loaded = await listAllBxDetailed<Record<string, unknown>>(method, {
         filter: { [fieldCode]: fmt.value, ...categoryFilter },
         select,
         order: { ID: "DESC" },
       }, { maxPages: 20 });
-      attempts.push({ format: fmt.label, count: rows.length });
+      const rows = loaded.rows;
+      attempts.push({ format: fmt.label, count: rows.length, incomplete: loaded.truncated || loaded.deadlineReached });
       // When a format is pinned, accept the result (even 0 rows) without probing
       // further formats — the override is the source of truth.
       if (pinned) return { rows, format: fmt.label, attempts };
@@ -251,12 +252,13 @@ async function tryListWithField(
         const rest = all.filter((f) => f.label !== pinned.label);
         for (const fmt2 of rest) {
           try {
-            const rows = await listAllBx<Record<string, unknown>>(method, {
+            const loaded = await listAllBxDetailed<Record<string, unknown>>(method, {
               filter: { [fieldCode]: fmt2.value, ...categoryFilter },
               select,
               order: { ID: "DESC" },
             }, { maxPages: 20 });
-            attempts.push({ format: fmt2.label, count: rows.length });
+            const rows = loaded.rows;
+            attempts.push({ format: fmt2.label, count: rows.length, incomplete: loaded.truncated || loaded.deadlineReached });
             if (rows.length > 0) return { rows, format: fmt2.label, attempts };
           } catch (err2) {
             attempts.push({ format: fmt2.label, count: 0, error: err2 instanceof Error ? err2.message : String(err2) });
@@ -274,6 +276,24 @@ export type EntityFetchOutcome = {
   rows: Record<string, unknown>[];
   choice: LinkFieldChoice;
 };
+
+/** A missing, failed or truncated authoritative request must not look like zero. */
+export function linkedOutcomeIncomplete(outcome: EntityFetchOutcome | undefined): boolean {
+  if (!outcome) return true;
+  const { choice } = outcome;
+  if (choice.manualOverride && !choice.manualOverrideActive) return true;
+  const primary = choice.manualOverrideActive && choice.manualOverride
+    ? choice.attempted.find((attempt) =>
+        attempt.field === choice.manualOverride &&
+        (!choice.manualFormatOverride || attempt.format === choice.manualFormatOverride))
+    : choice.chosenField
+      ? choice.attempted.find((attempt) => attempt.field === choice.chosenField && attempt.format === choice.chosenFormat)
+      : choice.attempted.find((attempt) => !attempt.error);
+  if (!primary || primary.error || primary.incomplete) return true;
+  if (!choice.chosenField) return false;
+  const chosen = choice.attempted.find((attempt) => attempt.field === choice.chosenField && attempt.format === choice.chosenFormat);
+  return !chosen || Boolean(chosen.error || chosen.incomplete);
+}
 
 export type LinkDiscoveryResult = {
   candidates: LinkFieldCandidate[];
@@ -409,12 +429,13 @@ export async function fetchLinkedEntities(
       if (pinnedEntry) {
         let pinnedErrored = false;
         try {
-          const list = await listAllBx<Record<string, unknown>>(listMethod, {
+          const loaded = await listAllBxDetailed<Record<string, unknown>>(listMethod, {
             filter: { [candidate.code]: pinnedEntry.value, ...categoryFilter },
             select,
             order: { ID: "DESC" },
           }, { maxPages: 20 });
-          choice.attempted.push({ field: candidate.code, format: pinnedEntry.label, count: list.length });
+          const list = loaded.rows;
+          choice.attempted.push({ field: candidate.code, format: pinnedEntry.label, count: list.length, incomplete: loaded.truncated || loaded.deadlineReached });
           if (list.length > 0) {
             rows = list;
             choice.chosenField = candidate.code;
@@ -445,12 +466,13 @@ export async function fetchLinkedEntities(
       const formats = pinnedEntry ? allFormats.filter((f) => f.label !== pinnedEntry.label) : allFormats;
       for (const fmt of formats) {
         try {
-          const list = await listAllBx<Record<string, unknown>>(listMethod, {
+          const loaded = await listAllBxDetailed<Record<string, unknown>>(listMethod, {
             filter: { [candidate.code]: fmt.value, ...categoryFilter },
             select,
             order: { ID: "DESC" },
           }, { maxPages: 20 });
-          choice.attempted.push({ field: candidate.code, format: fmt.label, count: list.length });
+          const list = loaded.rows;
+          choice.attempted.push({ field: candidate.code, format: fmt.label, count: list.length, incomplete: loaded.truncated || loaded.deadlineReached });
           if (list.length > 0 && !found) {
             rows = list;
             choice.chosenField = candidate.code;
@@ -480,7 +502,7 @@ export async function fetchLinkedEntities(
       if (!resolved.candidates.some((c) => c.code === fallback)) {
         const attempt = await tryListWithField(listMethod, fallback, expoId, baseSelect, pinnedFormat ?? undefined);
         for (const a of attempt.attempts) {
-          choice.attempted.push({ field: fallback, format: a.format, count: a.count, error: a.error });
+          choice.attempted.push({ field: fallback, format: a.format, count: a.count, error: a.error, incomplete: a.incomplete });
         }
         if (attempt.rows.length > 0) {
           rows = attempt.rows;

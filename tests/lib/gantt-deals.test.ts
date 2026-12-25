@@ -11,7 +11,7 @@ import {
   stageFallbackColor,
 } from "../../client/src/components/gantt.tsx";
 import type { BuildScheduleDeal, ExpoItem } from "../../client/src/lib/expo-data.ts";
-import { stageDisplayColor } from "../../client/src/lib/stage-colors.ts";
+import { stageDisplayColor, stageTextColor } from "../../client/src/lib/stage-colors.ts";
 import { accreditationDate, accreditationGroupWarning } from "../../client/src/lib/accreditation.ts";
 
 function expoWithDates(
@@ -98,6 +98,12 @@ describe("stageFallbackColor", () => {
 describe("stageDisplayColor", () => {
   it("prefers the native Bitrix24 stage color", () => {
     assert.equal(stageDisplayColor("9", "Строим", "#7052D3"), "#7052D3");
+  });
+
+  it("keeps deal names readable on light and dark stage colors", () => {
+    assert.equal(stageTextColor("#ffe18a"), "#000000");
+    assert.equal(stageTextColor("#2255aa"), "#ffffff");
+    assert.equal(stageTextColor("#fff"), "#000000");
   });
 });
 

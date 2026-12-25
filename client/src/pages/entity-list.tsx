@@ -74,6 +74,7 @@ export default function EntityListPage({ params, entity }: { params: { eventId: 
   });
   const foundAgg = isFoundAggregate(agg.data) ? agg.data : undefined;
   const notFoundAgg = agg.data && agg.data.status === "not-found" ? agg.data : undefined;
+  const incomplete = entity === "lead" ? foundAgg?.leadIncomplete : foundAgg?.dealIncomplete;
 
   const allColumns = entity === "lead" ? LEAD_COLUMNS : DEAL_COLUMNS;
   const [columns, setColumns] = useState<Set<string>>(
@@ -238,7 +239,7 @@ export default function EntityListPage({ params, entity }: { params: { eventId: 
       <Card>
         <CardHeader>
           <CardTitle className="text-lg">
-            {entity === "lead" ? "Лиды" : "Сделки"} ({rows.length})
+            {entity === "lead" ? "Лиды" : "Сделки"} {foundAgg ? incomplete ? "(неполные данные)" : `(${rows.length})` : ""}
           </CardTitle>
         </CardHeader>
         <CardContent>
@@ -280,6 +281,11 @@ export default function EntityListPage({ params, entity }: { params: { eventId: 
                   </a>
                 </Link>
               </div>
+            </div>
+          ) : incomplete ? (
+            <div className="space-y-3" role="status">
+              <Empty text={`Данные по ${entity === "lead" ? "лидам" : "сделкам"} загружены не полностью.`} />
+              <Button size="sm" onClick={() => agg.refetch()}>Повторить</Button>
             </div>
           ) : !rows.length ? (
             <Empty text={entity === "lead" ? "Связанных лидов не найдено." : "Связанных сделок не найдено."} />

@@ -126,8 +126,8 @@ export default function InstallPage() {
         {
           placement: "CRM_ANALYTICS_MENU",
           handler: currentHandlerUrl("/calendar"),
-          title: "Календарь выставок",
-          description: "Календарь выставок interpro.pro",
+          title: "Календарь сделок",
+          description: "Календарь сделок по выставкам interpro.pro",
         },
       ];
 

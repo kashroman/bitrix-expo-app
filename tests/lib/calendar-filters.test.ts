@@ -28,10 +28,10 @@ const stages: StatusRef[] = [
 ];
 
 describe("calendar filter URL state", () => {
-  it("defaults to current month, deals-only and no lost deals", () => {
+  it("defaults to all exhibitions in the current month and no lost deals", () => {
     const state = readCalendarFilters("", new Date(2026, 7, 7));
     assert.equal(state.monthKey, "2026-08");
-    assert.equal(state.onlyWithDeals, true);
+    assert.equal(state.onlyWithDeals, false);
     assert.equal(state.includeLost, false);
     assert.equal(state.hasExplicitStages, false);
   });
@@ -40,6 +40,12 @@ describe("calendar filter URL state", () => {
     const state = readCalendarFilters("?calStages=");
     assert.deepEqual(state.stageIds, []);
     assert.equal(state.hasExplicitStages, false);
+  });
+
+  it("preserves a stage filter that the user deliberately cleared", () => {
+    const state = readCalendarFilters("?calStages=&calStagesSet=1");
+    assert.deepEqual(state.stageIds, []);
+    assert.equal(state.hasExplicitStages, true);
   });
 
   it("round-trips filters without dropping unrelated Bitrix parameters", () => {
