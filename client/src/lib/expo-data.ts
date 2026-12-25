@@ -441,6 +441,36 @@ function buildMonthExpoSelect(includeAccreditation = false): string[] {
   return Array.from(merged);
 }
 
+export type ExpoSearchResult = { items: ExpoItem[]; truncated: boolean };
+
+/** Search all exhibitions, independently of the month displayed in the calendar. */
+export async function searchExposByTitle(value: string): Promise<ExpoSearchResult> {
+  const query = value.trim();
+  if (query.length < 2) return { items: [], truncated: false };
+  await getExpoFieldDiscovery().catch(() => undefined);
+  const result = await listAllBxDetailed<CrmItem>(
+    "crm.item.list",
+    {
+      entityTypeId: EXPO_ENTITY_TYPE_ID,
+      filter: { "%title": query },
+      select: buildMonthExpoSelect(),
+      order: { [EXPO_DATE_FIELDS.eventStart]: "DESC", id: "DESC" },
+      start: 0,
+    },
+    { maxPages: 1, timeoutMs: 12_000 },
+  );
+  return {
+    items: result.rows.map(normalizeExpo).filter((expo) => Number.isFinite(expo.id) && expo.id > 0),
+    truncated: result.truncated || result.deadlineReached,
+  };
+}
+
+/** Prefer the exhibition's start month; use its end when the start is missing. */
+export function expoSearchMonth(expo: Pick<ExpoItem, "expoStart" | "expoEnd">): Date | undefined {
+  const date = parseDate(expo.expoStart) ?? parseDate(expo.expoEnd);
+  return date ? new Date(date.getFullYear(), date.getMonth(), 1) : undefined;
+}
+
 // Per-attempt timeout. Kept below LIST_BX_TIMEOUT_MS (45s) so a bad first
 // page frees the slot while the fallback still has time to run.
 const MONTH_EXPO_REQUEST_TIMEOUT_MS = 20_000;

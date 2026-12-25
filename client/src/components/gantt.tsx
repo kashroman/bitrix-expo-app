@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useMemo, useState, useEffect, useRef } from "react";
 import { AlertTriangle, ChevronLeft, ChevronRight } from "lucide-react";
 import {
   PHASE_FILLS,
@@ -215,6 +215,8 @@ function clipAccreditationSegment(segment: AccreditationSegment, expo: ExpoItem,
   return end < segment.start ? undefined : clipToMonth({ start: segment.start, end }, year, month);
 }
 
+export type GanttJumpTarget = { id: number; monthKey: string; requestId: number };
+
 export function GanttTimeline({
   expos,
   onSelect,
@@ -229,6 +231,9 @@ export function GanttTimeline({
   stageSorts,
   selectedStageIds,
   showAccreditation,
+  jumpTarget,
+  onJumpComplete,
+  highlightedExpoId,
 }: {
   expos: ExpoItem[];
   onSelect: (expo: ExpoItem) => void;
@@ -243,7 +248,11 @@ export function GanttTimeline({
   stageSorts?: Map<string, number>;
   selectedStageIds?: string[];
   showAccreditation?: boolean;
+  jumpTarget?: GanttJumpTarget;
+  onJumpComplete?: (target: GanttJumpTarget) => void;
+  highlightedExpoId?: number;
 }) {
+  const rowRefs = useRef(new Map<number, HTMLButtonElement>());
   const [cursor, setCursor] = useState<Date>(() => {
     if (initialMonth) return monthStartOf(initialMonth.getFullYear(), initialMonth.getMonth());
     const now = new Date();
@@ -289,6 +298,16 @@ export function GanttTimeline({
       return sa - sb;
     });
   }, [expos, year, month]);
+
+  useEffect(() => {
+    const cursorKey = `${year}-${String(month + 1).padStart(2, "0")}`;
+    if (!jumpTarget || jumpTarget.monthKey !== cursorKey) return;
+    const row = rowRefs.current.get(jumpTarget.id);
+    if (!row) return;
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    row.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center", inline: "nearest" });
+    onJumpComplete?.(jumpTarget);
+  }, [jumpTarget, onJumpComplete, sortedExpos, year, month]);
 
   const yearOptions = useMemo(() => {
     const set = new Set<number>();
@@ -408,6 +427,11 @@ export function GanttTimeline({
                   renderRight={renderRight}
                   accreditationGroups={accreditationGroups}
                   accreditationWarnings={accreditationWarnings}
+                  highlighted={highlightedExpoId === expo.id}
+                  rowRef={(element) => {
+                    if (element) rowRefs.current.set(expo.id, element);
+                    else rowRefs.current.delete(expo.id);
+                  }}
                 />
               );
             })}
@@ -441,6 +465,8 @@ function ExpoRow({
   renderRight,
   accreditationGroups,
   accreditationWarnings,
+  highlighted,
+  rowRef,
 }: {
   expo: ExpoItem;
   rowIndex: number;
@@ -458,6 +484,8 @@ function ExpoRow({
   renderRight?: (expo: ExpoItem) => React.ReactNode;
   accreditationGroups: AccreditationDeadlineGroup[];
   accreditationWarnings: string[];
+  highlighted?: boolean;
+  rowRef?: React.Ref<HTMLButtonElement>;
 }) {
   const dealList = deals ?? [];
   const dealRange = dealList.length > 0 ? expoOverallRange(expo) : undefined;
@@ -473,10 +501,12 @@ function ExpoRow({
       }}
     >
       <button
+        ref={rowRef}
         type="button"
         onClick={() => onSelect(expo)}
-        className="sticky left-0 z-[12] flex flex-col justify-center border-r bg-background px-3 py-2 text-left text-sm hover:bg-accent"
+        className={`sticky left-0 z-[12] flex flex-col justify-center border-r px-3 py-2 text-left text-sm hover:bg-accent ${highlighted ? "bg-blue-50 ring-2 ring-inset ring-blue-400" : "bg-background"}`}
         data-testid={`gantt-row-${expo.id}`}
+        data-search-highlight={highlighted ? "true" : undefined}
         title={expo.title}
       >
         <div className="flex min-w-0 items-center gap-1 font-medium">

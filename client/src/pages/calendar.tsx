@@ -1,7 +1,7 @@
-import React, { useMemo, useState, useEffect } from "react";
+import React, { useMemo, useState, useEffect, useCallback, useRef } from "react";
 import { useQuery, keepPreviousData } from "@tanstack/react-query";
 import { Link } from "wouter";
-import { RefreshCw, BarChart3, ChevronDown, Loader2, Hammer, Filter, Search, UserRound } from "lucide-react";
+import { RefreshCw, BarChart3, ChevronDown, Loader2, Hammer, Filter, UserRound } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -9,7 +9,8 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Shell, PageTitle, Empty, LoadingRows } from "./shell";
-import { GanttTimeline } from "@/components/gantt";
+import { GanttTimeline, type GanttJumpTarget } from "@/components/gantt";
+import { ExpoSearch } from "@/components/expo-search";
 import { CalendarView } from "@/components/calendar-view";
 import { BuildScheduleView } from "@/components/build-schedule";
 import {
@@ -18,6 +19,7 @@ import {
   BuildScheduleResult,
   ExpoAggregate,
   ExpoItem,
+  expoSearchMonth,
   fetchBuildScheduleDeals,
   fetchBitrixUserNames,
   fetchDealsForStageProbe,
@@ -112,6 +114,11 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
   const [activeMonth, setActiveMonth] = useState<Date>(() =>
     monthFromKey(initialFilters.monthKey, new Date()),
   );
+  const [pinnedSearchExpo, setPinnedSearchExpo] = useState<{ expo: ExpoItem; monthKey: string }>();
+  const [jumpTarget, setJumpTarget] = useState<GanttJumpTarget>();
+  const [highlightedExpo, setHighlightedExpo] = useState<GanttJumpTarget>();
+  const [searchNotice, setSearchNotice] = useState("");
+  const jumpSequence = useRef(0);
   const [selectedStageIds, setSelectedStageIds] = useState<string[]>(
     initialFilters.stageIds,
   );
@@ -159,11 +166,19 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
   // the active month — otherwise expose an empty list and flag fetching.
   const monthDataIsForActiveMonth =
     monthExpos.data?.diagnostics.monthKey === activeMonthKey;
-  const activeExpos: ExpoItem[] = usesMonthScopedExpos
-    ? monthDataIsForActiveMonth
-      ? monthExpos.data?.items ?? []
-      : []
-    : expos.data ?? [];
+  const activeExpos = useMemo<ExpoItem[]>(() => {
+    const items = usesMonthScopedExpos
+      ? monthDataIsForActiveMonth ? monthExpos.data?.items ?? [] : []
+      : expos.data ?? [];
+    // A card with just one exhibition date can be omitted by Bitrix's
+    // two-date month filter. Keep the chosen search result available.
+    if (pinnedSearchExpo && pinnedSearchExpo.monthKey === activeMonthKey &&
+        (!usesMonthScopedExpos || monthDataIsForActiveMonth) &&
+        !items.some((expo) => expo.id === pinnedSearchExpo.expo.id)) {
+      return [...items, pinnedSearchExpo.expo];
+    }
+    return items;
+  }, [usesMonthScopedExpos, monthDataIsForActiveMonth, monthExpos.data?.items, expos.data, pinnedSearchExpo, activeMonthKey]);
   const monthFirstLoad =
     usesMonthScopedExpos && monthExpos.isFetching && !monthExpos.data;
   const activeIsLoading = usesMonthScopedExpos ? monthFirstLoad : expos.isLoading;
@@ -201,10 +216,8 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
   const filtered = useMemo(() => {
     const list = activeExpos;
     const now = Date.now();
-    const lower = search.trim().toLocaleLowerCase("ru-RU");
     return list.filter((expo) => {
       if (responsible !== "all" && String(expo.responsibleId ?? "") !== responsible) return false;
-      if (lower && !expo.title.toLocaleLowerCase("ru-RU").includes(lower)) return false;
       if (period !== "all") {
         const start = expo.expoStart ? new Date(expo.expoStart).getTime() : undefined;
         const end = expo.expoEnd ? new Date(expo.expoEnd).getTime() : undefined;
@@ -218,7 +231,7 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
       }
       return true;
     });
-  }, [activeExpos, responsible, search, period]);
+  }, [activeExpos, responsible, period]);
 
   const ganttCandidates = filtered;
 
@@ -410,6 +423,32 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     (stageSorts.get(a) ?? Number.MAX_SAFE_INTEGER) - (stageSorts.get(b) ?? Number.MAX_SAFE_INTEGER) ||
     (stageTitles.get(a) ?? a).localeCompare(stageTitles.get(b) ?? b, "ru-RU"),
   ), [sortedStageKey, stageSorts, stageTitles]);
+  const selectSearchExpo = (expo: ExpoItem) => {
+    const month = expoSearchMonth(expo);
+    if (!month) return;
+    const monthKey = monthKeyOf(month);
+    const requestId = ++jumpSequence.current;
+    setPinnedSearchExpo({ expo, monthKey });
+    setJumpTarget({ id: expo.id, monthKey, requestId });
+    setHighlightedExpo(undefined);
+    setSearchNotice(onlyWithDeals ? "Чтобы показать найденную выставку, фильтр «Только выставки со сделками» отключён." : "");
+    setOnlyWithDeals(false);
+    setActiveMonth(month);
+  };
+  const finishSearchJump = useCallback((target: GanttJumpTarget) => {
+    setJumpTarget((current) => current?.requestId === target.requestId ? undefined : current);
+    setHighlightedExpo(target);
+  }, []);
+  useEffect(() => {
+    if (!highlightedExpo) return;
+    const timer = window.setTimeout(() => setHighlightedExpo(undefined), 5000);
+    return () => window.clearTimeout(timer);
+  }, [highlightedExpo]);
+  useEffect(() => {
+    if (!searchNotice) return;
+    const timer = window.setTimeout(() => setSearchNotice(""), 8000);
+    return () => window.clearTimeout(timer);
+  }, [searchNotice]);
   const resetFilters = () => {
     const now = new Date();
     setActiveMonth(new Date(now.getFullYear(), now.getMonth(), 1));
@@ -418,6 +457,10 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
     setOnlyWithDeals(false);
     setIncludeLost(false);
     setSearch("");
+    setPinnedSearchExpo(undefined);
+    setJumpTarget(undefined);
+    setHighlightedExpo(undefined);
+    setSearchNotice("");
   };
 
   return (
@@ -464,17 +507,7 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
               Мои сделки
             </Button>
           ) : null}
-          <div className="relative w-full sm:w-56">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-            <Input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Найти выставку"
-              aria-label="Найти выставку"
-              className="h-9 pl-8"
-              data-testid="filter-expo-search"
-            />
-          </div>
+          <ExpoSearch value={search} onChange={setSearch} onSelect={selectSearchExpo} enabled={isBitrix} />
           <label className="flex items-center gap-2 text-sm">
             <Checkbox
               checked={onlyWithDeals}
@@ -511,6 +544,7 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
               queryClient.invalidateQueries({ queryKey: ["expo-counts-bulk"] });
               queryClient.invalidateQueries({ queryKey: ["deal-stages-detailed"] });
               queryClient.invalidateQueries({ queryKey: ["bitrix-user-names"] });
+              queryClient.invalidateQueries({ queryKey: ["expo-title-search"] });
             }}
             data-testid="button-refresh"
           >
@@ -522,6 +556,7 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
 
       <BulkCountsBanner state={bulkCounts} expoCount={counterExpoIds.length} />
 
+      {searchNotice ? <div className="mb-3 text-sm text-muted-foreground" role="status">{searchNotice}</div> : null}
       {(stagesListQuery.isError || (stagesListQuery.data && allStages.length === 0)) ? (
         <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900" role="status">
           Не удалось загрузить стадии сделок. Нажмите «Обновить» и проверьте доступ к воронке в Битриксе.
@@ -562,6 +597,9 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
               stageTitles={stageTitles}
               stageColors={stageColors}
               stageSorts={stageSorts}
+              jumpTarget={jumpTarget}
+              onJumpComplete={finishSearchJump}
+              highlightedExpoId={highlightedExpo?.id}
               emptyMessage={
                 visibleExpos.length === 0
                   ? ganttIsFetchingNewMonth
@@ -572,9 +610,7 @@ export default function CalendarPage({ embedded = false }: { embedded?: boolean 
                         ? "Выберите стадии сделок или снимите фильтр «Только выставки со сделками»."
                     : onlyWithDeals
                       ? "Нет выставок со сделками, подходящими под выбранные стадии и менеджеров."
-                      : search.trim()
-                        ? "По вашему запросу выставок в этом месяце не найдено."
-                        : "Выставок в выбранном месяце не найдено."
+                      : "Выставок в выбранном месяце не найдено."
                   : undefined
               }
             />
@@ -664,6 +700,9 @@ function GanttView({
   stageTitles,
   stageColors,
   stageSorts,
+  jumpTarget,
+  onJumpComplete,
+  highlightedExpoId,
 }: {
   expos: ExpoItem[];
   activeMonth: Date;
@@ -679,6 +718,9 @@ function GanttView({
   stageTitles?: Map<string, string>;
   stageColors?: Map<string, string>;
   stageSorts?: Map<string, number>;
+  jumpTarget?: GanttJumpTarget;
+  onJumpComplete: (target: GanttJumpTarget) => void;
+  highlightedExpoId?: number;
 }) {
   const effectiveEmpty =
     emptyMessage ??
@@ -738,6 +780,9 @@ function GanttView({
         stageTitles={stageTitles}
         stageColors={stageColors}
         stageSorts={stageSorts}
+        jumpTarget={jumpTarget}
+        onJumpComplete={onJumpComplete}
+        highlightedExpoId={highlightedExpoId}
         selectedStageIds={selectedStageIds}
       />
       {dealsDiagnostics && (dealsDiagnostics.dealFailures.length > 0 || dealsDiagnostics.truncated || dealsDiagnostics.deadlineReached) ? (

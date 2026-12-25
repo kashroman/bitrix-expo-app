@@ -1,13 +1,24 @@
 (() => {
   const now = new Date();
-  const date = (day) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-  const makeExpo = (id, title, first, last) => ({
+  const date = (day, offset = 0) => {
+    const value = new Date(now.getFullYear(), now.getMonth() + offset, day);
+    return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
+  };
+  const makeExpo = (id, title, first, last, offset = 0) => ({
     id, title, assignedById: 7,
-    ufCrm8_1766066484758: date(first), ufCrm8_1766066501630: date(last),
-    ufCrm8_1778070067219: [date(first - 2)], ufCrm8_1778070672: date(first - 1),
-    ufCrm8_1778070708: date(last), ufCrm8_1778070734: date(last + 1),
+    ufCrm8_1766066484758: date(first, offset), ufCrm8_1766066501630: date(last, offset),
+    ufCrm8_1778070067219: [date(first - 2, offset)], ufCrm8_1778070672: date(first - 1, offset),
+    ufCrm8_1778070708: date(last, offset), ufCrm8_1778070734: date(last + 1, offset),
   });
-  const expos = [makeExpo(101, "Технологии будущего", 7, 10), makeExpo(102, "Интерьер и дизайн", 14, 17), makeExpo(103, "Промышленность", 23, 26)];
+  const expos = [
+    makeExpo(101, "Технологии будущего", 7, 10),
+    makeExpo(102, "Интерьер и дизайн", 14, 17),
+    makeExpo(103, "Промышленность", 23, 26),
+    makeExpo(104, "Технологии будущего — следующая выставка", 7, 10, 1),
+    makeExpo(105, "Технологии будущего — прошедшая выставка", 7, 10, -1),
+    { id: 106, title: "Технологии будущего — без даты" },
+    { id: 107, title: "Технологии будущего — указано только начало", ufCrm8_1766066484758: date(18, 2) },
+  ];
   const dealField = "UF_CRM_6989BC521C964", leadField = "UF_CRM_1770132666";
   const deals = [
     { ID: "201", TITLE: "Разработка стенда", COMPANY_ID: "301", STAGE_ID: "PREPARATION", ASSIGNED_BY_ID: "7", OPPORTUNITY: "420000", CURRENCY_ID: "RUB", [dealField]: [101] },
@@ -42,13 +53,23 @@
     const allowed = filter["@STAGE_ID"];
     return rows.filter((row) => (!ids || row[field]?.some((id) => ids.includes(Number(id)))) && (!allowed || allowed.includes(row.STAGE_ID)));
   };
+  const matchingExpos = (filter = {}) => {
+    const search = filter["%title"];
+    if (search !== undefined) return expos.filter((expo) => expo.title.toLocaleLowerCase("ru-RU").includes(String(search).toLocaleLowerCase("ru-RU")));
+    return expos.filter((expo) => Object.entries(filter).every(([key, bound]) => {
+      if (!key.startsWith("<=") && !key.startsWith(">=")) return true;
+      const raw = expo[key.slice(2)];
+      const values = Array.isArray(raw) ? raw : [raw];
+      return values.some((value) => value && (key.startsWith("<=") ? value <= bound : value >= bound));
+    }));
+  };
   const sdk = {
     init: (cb) => cb?.(), ready: (cb) => cb?.(), placement: { info: () => ({}) },
     openPath: () => {},
     callMethod(method, params, callback) {
       let data = [];
       if (method === "crm.item.fields") data = { fields: {} };
-      else if (method === "crm.item.list") data = { items: expos };
+      else if (method === "crm.item.list") data = { items: matchingExpos(params.filter) };
       else if (method === "crm.item.get") data = { item: expos.find((expo) => expo.id === Number(params.id)) };
       else if (method === "crm.lead.fields") data = { [leadField]: { type: "crm", formLabel: "Выставка", settings: { DYNAMIC_1050: "Y" } } };
       else if (method === "crm.deal.fields") data = { [dealField]: { type: "crm", formLabel: "Выставка", settings: { DYNAMIC_1050: "Y" } } };
